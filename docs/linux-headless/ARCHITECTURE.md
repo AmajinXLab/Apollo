@@ -85,9 +85,10 @@ src/platform/linux/
 └── input/inputtino.cpp      # (Edit, small) Improve /dev/uinput accessibility warning/capability check
 
 scripts/linux-headless/
-├── install-deps-ubuntu.sh   # (New) Provision build & runtime packages for Ubuntu 26.04 (24.04 marked untested until verified)
-├── 99-apollo-uinput.rules   # (New) udev rule for non-root /dev/uinput access
-└── setup-user-service.sh    # (New) Install systemd --user unit (apollo-headless.service) & verify linger/uinput/renderD128/Mutter
+├── install-deps-ubuntu.sh       # (New) Provision build & runtime packages for Ubuntu 26.04 (24.04 marked untested until verified)
+├── 60-apollo-uinput.rules       # (New) Scoped udev rule (prefix 60- required so TAG+="uaccess" runs before 73-seat-late.rules)
+├── setup-device-permissions.sh  # (New) Install udev rule, modules-load config, input/render group membership
+└── setup-user-service.sh        # (New) Install systemd --user unit (apollo-headless.service) & verify linger/uinput/renderD128/Mutter
 ```
 
 *(Exact filenames may be refined during implementation if Apollo's CMake target layout benefits from a cleaner split.)*
