@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **Core Host** | `AmajinXLab/Apollo` (C++, CMake/Ninja, GPL-3.0) | Forked from `ClassicOldSong/Apollo` @ `adc5c5a0` | Vanilla Sunshine (lacks Apollo permission system & virtual-display UX) |
 | **Virtual Display** | GNOME `org.gnome.Mutter.ScreenCast` (`Version = 4`, `RecordVirtual`) | **Verified in Phase 0 PoC** (`poc_mutter_virtual.py`) | `VKMS` (multi-DRM device / Mutter adoption / cross-device DMA-BUF risk — see `ADR-003`) |
-| **Video Capture** | **PipeWire 1.6.2** (`libpipewire-0.3`) | **Verified in Phase 0 PoC:** 10/10 `BGRx` frames received (`1280×720`, `framerate=0/1`, `max-framerate=60/1`, DMA-BUF modifiers + SHM) | `wlgrab` (requires `zwlr_screencopy_manager_v1`, unsupported by GNOME Mutter); `kmsgrab` (needs `CAP_SYS_ADMIN` & active DRM scanout) |
+| **Video Capture** | **PipeWire 1.6.2** (`libpipewire-0.3`) | **Verified in Phase 0 PoC:** 10/10 `BGRx` frames received (`1280×720`, `framerate=0/1`, `max-framerate=60/1`, DMA-BUF modifiers + SHM). **Live MVP backend:** SHM (`MemFd`/`MemPtr`) staged copy for `va_ram_t` (`ADR-008`); DMA-BUF zero-copy deferred post-MVP. | `wlgrab` (requires `zwlr_screencopy_manager_v1`, unsupported by GNOME Mutter); `kmsgrab` (needs `CAP_SYS_ADMIN` & active DRM scanout) |
 | **Video Encode** | **Intel VAAPI (`iHD_drv_video.so`, `/dev/dri/renderD128`) — H.264** | **Verified in Phase 0 PoC:** `h264_vaapi` 1280×720@60 OK | `hevc_vaapi` (currently fails on default free `iHD` driver: `No usable encoding entrypoint found`) |
 | **Audio Capture** | PipeWire (`PulseAudio on PipeWire 1.6.2`) | **Verified active** on target PC | — |
 | **Input Injection** | Existing `inputtino` (`src/platform/linux/input/inputtino.cpp`) + `udev` rule for `/dev/uinput` | Existing in Apollo; needs udev rule (`/dev/uinput` is currently `crw------- root:root`) | `libei` migration (deferred post-MVP to keep scope focused) |
@@ -28,7 +28,7 @@ flowchart LR
     Core -->|Virtual Display Lifecycle| VDisp["Linux Virtual Display Provider (Mutter D-Bus)"]
     VDisp -->|CreateSession / RecordVirtual / Stop| Mutter["GNOME Shell 50.1 / Mutter 18"]
     Mutter -->|PipeWireStreamAdded node_id| PW["PipeWire Capture Backend (libpipewire-0.3)"]
-    Mutter -->|BGRx/BGRA Frames (DMA-BUF or SHM, VFR 0/1)| PW
+    Mutter -->|BGRx/BGRA Frames (SHM MemFd/MemPtr, VFR 0/1)| PW
     PW -->|Convert / Import Frame| VA["Intel VAAPI Encode (h264_vaapi, renderD128)"]
     VA -->|H.264 RTP Stream| Client
     Audio["PipeWire Audio Monitor Sink"] -->|Opus Audio Stream| Client
@@ -85,6 +85,7 @@ Do **not** conflate these three steps, though Mutter 18 couples (1) and (2) auto
 src/platform/linux/
 ├── virtual_display.h        # (New) Linux virtual display coordinator interface
 ├── virtual_display.cpp      # (New) Mutter ScreenCast D-Bus controller (CreateSession / RecordVirtual / Stop)
+├── pipewire_frame.h         # (New) Pure layout validation + complete-frame copy helper
 ├── pipewire_grab.cpp        # (New) platf::display_t subclass for PipeWire (VFR 0/1 + max-framerate, BGRx/BGRA, embedded cursor)
 ├── misc.cpp                 # (Edit) Register pipewire/mutter source alongside existing backends
 └── input/inputtino.cpp      # (Edit, small) Improve /dev/uinput accessibility warning/capability check
@@ -103,7 +104,7 @@ scripts/linux-headless/
 ## 5. Key Technical Gotchas (Empirically Verified)
 
 1. **Variable Framerate (`framerate=0/1`):** Mutter `RecordVirtual` advertises `framerate=0/1` and `max-framerate=60/1`. Forcing a fixed `framerate=30/1` fails with `no more input formats`. The PipeWire backend **must** negotiate variable framerate.
-2. **DMA-BUF vs SHM Path:** Phase 0 showed Mutter offers both `DMA-BUF` (with modifiers) and `SHM` buffers (`BGRx`/`BGRA`). The backend should prefer DMA-BUF zero-copy to Intel VAAPI when format/modifier import succeeds, and fall back cleanly to SHM upload (`format=nv12,hwupload`) if needed.
+2. **SHM vs DMA-BUF Path (`ADR-008`):** Phase 0 showed Mutter offers both `DMA-BUF` (with modifiers) and `SHM` buffers (`BGRx`/`BGRA`). MVP supports **SHM (`SPA_DATA_MemFd`/`MemPtr`) only**, copied into a packed staging buffer for `va_ram_t` encode; DMA-BUF zero-copy import is deferred post-MVP. Incomplete, short, or invalid-stride buffers are rejected without advancing `staging_seq_`/timestamp, so Apollo never publishes mixed old/new pixels. Dimensions are bounded (`≤16384 px` per axis, `≤512 MiB` packed frame, fps `≤1000`) to avoid overflow/excess allocation.
 3. **Clean Teardown:** If Apollo exits abruptly or a stream stops, Mutter's `Session.Stop()` must be called (or rely on D-Bus disconnect cleanup) so no orphan virtual monitors remain.
 4. **Lock Screen & Pre-Login:** Behavior of `RecordVirtual` while GNOME screen is locked or at GDM login has **not yet been verified** (`T-011`). Keep `gnome-remote-desktop` (port `3389`) active on target PC #1 during testing.
 

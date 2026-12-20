@@ -182,6 +182,7 @@ if(MUTTER_PIPEWIRE_FOUND)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/virtual_display.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/virtual_display.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/pipewire_frame.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/pipewire_grab.cpp")
 endif()
 

@@ -80,3 +80,14 @@
   2. `sd-bus` (`libsystemd-dev`, version `259.9-0ubuntu0.1` on Ubuntu 26.04) — Lightweight C API, built into the systemd stack, no GLib main loop required for D-Bus calls/signals.
 - **Decision:** Choose `sd-bus` (`libsystemd-dev`) for the Mutter ScreenCast D-Bus controller in M3.
 - **Consequences & Trade-offs:** Ties the Mutter controller to systemd-based Linux distros (acceptable since MVP targets Ubuntu 26.04 GNOME Wayland). `libsystemd` pkg-config module name is `libsystemd` (version `259`).
+
+## ADR-008 — SHM-First PipeWire Capture for MVP; DMA-BUF Import Deferred
+- **Date:** 2026-12-20
+- **Status:** `Accepted`
+- **Linked Ref:** `FR-003`, `FR-004`, `NFR-001`, `T-013a`
+- **Context:** `pipewire_grab.cpp` requests `SPA_DATA_MemFd | SPA_DATA_MemPtr` (SHM) buffers and copies them into a packed staging buffer for `va_ram_t` encoding. Live `T-013` probes passed on the target PC with low capture CPU usage (`2.9%` at `1600×900`, `3.8%` at `1920×1080`). The architecture originally described DMA-BUF as the preferred zero-copy path with SHM fallback, but no DMA-BUF import path was implemented. Importing Mutter DMA-BUF modifiers across DRM devices into VAAPI adds cross-device/compatibility risk that is not required to deliver the headless MVP.
+- **Options Considered:**
+  1. Implement DMA-BUF import into VAAPI now + retain SHM fallback — best potential zero-copy performance, but larger scope, modifier/DRM-device compatibility risk, and needs additional hardware validation before `T-014`/`T-015`.
+  2. Keep SHM (`MemFd`/`MemPtr`) as the supported MVP path; defer DMA-BUF zero-copy post-MVP — matches tested implementation, keeps hardening focused, preserves existing `va_ram_t` encode path.
+- **Decision:** Option 2 — SHM-first capture is the supported MVP path. DMA-BUF zero-copy import is deferred post-MVP. Docs and acceptance criteria are updated to match implementation.
+- **Consequences & Trade-offs:** Extra CPU copy per frame, acceptable on target hardware per `T-013` probes; needs end-to-end encode CPU measurement in `T-014`/`T-015`. Revisit DMA-BUF only after MVP QA if encode/capture load becomes a bottleneck.

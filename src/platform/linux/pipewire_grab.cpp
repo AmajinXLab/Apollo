@@ -21,6 +21,7 @@
 #include <spa/pod/builder.h>
 #include <spa/utils/result.h>
 
+#include "pipewire_frame.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
@@ -126,6 +127,15 @@ namespace platf {
         req_w = std::max<uint32_t>(2, req_w & ~1u);
         req_h = std::max<uint32_t>(2, req_h & ~1u);
         req_fps = std::max<uint32_t>(1, req_fps);
+
+        size_t layout_stride = 0;
+        size_t layout_bytes = 0;
+        if (req_fps > 1000 || !mutter_pw_frame::compute_layout(req_w, req_h, layout_stride, layout_bytes)) {
+          BOOST_LOG(error) << "Unsupported Mutter virtual display request "sv << req_w << 'x' << req_h << '@' << req_fps
+                           << "Hz (max dimension "sv << mutter_pw_frame::max_dimension
+                           << "px, max frame "sv << (mutter_pw_frame::max_frame_bytes >> 20) << "MiB)"sv;
+          return -1;
+        }
 
         width = static_cast<int>(req_w);
         height = static_cast<int>(req_h);
@@ -409,8 +419,17 @@ namespace platf {
 
         const uint32_t negotiated_w = info.size.width;
         const uint32_t negotiated_h = info.size.height;
-        const uint32_t stride = negotiated_w * 4u;
-        const uint32_t frame_bytes = stride * negotiated_h;
+        size_t stride_sz = 0;
+        size_t frame_bytes_sz = 0;
+        if (!mutter_pw_frame::compute_layout(negotiated_w, negotiated_h, stride_sz, frame_bytes_sz)) {
+          std::lock_guard<std::mutex> lock(self->mutex_);
+          self->stream_error_ = true;
+          self->stream_error_msg_ = "Unsupported negotiated video dimensions";
+          self->cv_.notify_all();
+          return;
+        }
+        const uint32_t stride = static_cast<uint32_t>(stride_sz);
+        const uint32_t frame_bytes = static_cast<uint32_t>(frame_bytes_sz);
 
         {
           std::lock_guard<std::mutex> lock(self->mutex_);
@@ -428,7 +447,7 @@ namespace platf {
           self->format_negotiated_ = true;
         }
 
-        // Request SHM (MemFd | MemPtr) buffers cleanly for va_ram_t encoding.
+        // Request SHM (MemFd | MemPtr) buffers cleanly for va_ram_t encoding (ADR-008).
         uint8_t buf_pod[256];
         spa_pod_builder b = SPA_POD_BUILDER_INIT(buf_pod, sizeof(buf_pod));
         spa_pod_frame obj_frame {};
@@ -490,6 +509,10 @@ namespace platf {
         if (d.type != SPA_DATA_MemFd && d.type != SPA_DATA_MemPtr) {
           return;
         }
+        if (d.chunk->stride < 0 || (d.maxsize > 0 &&
+                                    (d.chunk->offset > d.maxsize || d.chunk->size > d.maxsize - d.chunk->offset))) {
+          return;
+        }
 
         const auto *src_base = static_cast<const uint8_t *>(d.data) + d.chunk->offset;
         const auto now = std::chrono::steady_clock::now();
@@ -498,20 +521,23 @@ namespace platf {
         if (self->staging_buf_.empty() || self->width <= 0 || self->height <= 0) {
           return;
         }
-        const size_t dst_stride = static_cast<size_t>(self->width) * 4u;
-        const size_t src_stride = d.chunk->stride > 0 ? static_cast<size_t>(d.chunk->stride) : dst_stride;
-        const size_t copy_stride = std::min(dst_stride, src_stride);
-
-        if (src_stride == dst_stride && d.chunk->size >= self->staging_buf_.size()) {
-          std::memcpy(self->staging_buf_.data(), src_base, self->staging_buf_.size());
-        } else {
-          for (int y = 0; y < self->height; ++y) {
-            const size_t src_off = static_cast<size_t>(y) * src_stride;
-            if (src_off + copy_stride > d.chunk->size) {
-              break;
-            }
-            std::memcpy(self->staging_buf_.data() + static_cast<size_t>(y) * dst_stride, src_base + src_off, copy_stride);
+        const size_t src_stride = d.chunk->stride > 0 ? static_cast<size_t>(d.chunk->stride) : 0;
+        if (!mutter_pw_frame::copy_complete_frame(
+              self->staging_buf_.data(),
+              self->staging_buf_.size(),
+              src_base,
+              d.chunk->size,
+              src_stride,
+              static_cast<uint32_t>(self->width),
+              static_cast<uint32_t>(self->height)
+            )) {
+          ++self->dropped_frames_;
+          if (self->dropped_frames_ == 1 || self->dropped_frames_ % 60 == 0) {
+            BOOST_LOG(warning) << "Dropping incomplete PipeWire frame #"sv << self->dropped_frames_
+                               << " (chunk size="sv << d.chunk->size << ", stride="sv << d.chunk->stride
+                               << ", expected "sv << self->width << 'x' << self->height << ')';
           }
+          return;
         }
         self->staging_ts_ = now;
         ++self->staging_seq_;
@@ -578,6 +604,7 @@ namespace platf {
       std::vector<uint8_t> staging_buf_;
       std::chrono::steady_clock::time_point staging_ts_;
       uint64_t staging_seq_ = 0;
+      uint64_t dropped_frames_ = 0;
     };
   }  // namespace
 

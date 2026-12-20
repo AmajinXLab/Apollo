@@ -4,6 +4,7 @@
  */
 
 #include "virtual_display.h"
+#include "pipewire_frame.h"
 
 #include <chrono>
 #include <cstring>
@@ -147,6 +148,14 @@ namespace platf::mutter_vdisplay {
       }
 
       std::optional<session_info_t> create(uint32_t width, uint32_t height, uint32_t fps_hz) {
+        size_t layout_stride = 0;
+        size_t layout_bytes = 0;
+        if (fps_hz == 0 || fps_hz > 1000 || !mutter_pw_frame::compute_layout(width, height, layout_stride, layout_bytes)) {
+          BOOST_LOG(error) << "Rejecting invalid Mutter virtual display request "sv << width << 'x' << height
+                           << '@' << fps_hz << "Hz (max dimension "sv << mutter_pw_frame::max_dimension
+                           << "px, max frame "sv << (mutter_pw_frame::max_frame_bytes >> 20) << "MiB)"sv;
+          return std::nullopt;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         if (active_) {
           BOOST_LOG(warning) << "Mutter virtual display session already active (node_id="sv
