@@ -6,6 +6,12 @@
 #include <inputtino/input.hpp>
 #include <libevdev/libevdev.h>
 
+// std includes
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+
 // local includes
 #include "inputtino_common.h"
 #include "inputtino_gamepad.h"
@@ -109,10 +115,26 @@ namespace platf {
     platf::gamepad::battery(raw, battery);
   }
 
+  bool has_uinput_access() {
+    const int fd = ::open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+      return false;
+    }
+    ::close(fd);
+    return true;
+  }
+
   platform_caps::caps_t get_capabilities() {
     platform_caps::caps_t caps = 0;
-    // TODO: if has_uinput
-    caps |= platform_caps::pen_touch;
+    const bool uinput_available = has_uinput_access();
+    const int uinput_errno = errno;
+    if (uinput_available) {
+      caps |= platform_caps::pen_touch;
+    } else {
+      BOOST_LOG(warning) << "Virtual input unavailable: cannot open /dev/uinput for writing ("sv
+                         << std::strerror(uinput_errno) << "). Install scripts/linux-headless/60-apollo-uinput.rules "
+                         << "and ensure the user has /dev/uinput access; touch/pen capability disabled."sv;
+    }
 
     // We support controller touchpad input only when emulating the PS5 controller
     if (config::input.gamepad == "ds5"sv || config::input.gamepad == "auto"sv) {

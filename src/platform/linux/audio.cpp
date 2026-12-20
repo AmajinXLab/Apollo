@@ -460,8 +460,50 @@ namespace platf {
       }
 
       bool is_sink_available(const std::string &sink) override {
-        BOOST_LOG(warning) << "audio_control_t::is_sink_available() unimplemented: "sv << sink;
-        return true;
+        if (sink.empty()) {
+          return false;
+        }
+
+        struct sink_check_t {
+          const std::string *target;
+          bool found;
+          bool finished;
+          safe::alarm_raw_t<int> *alarm;
+        };
+
+        auto alarm = safe::make_alarm<int>();
+        sink_check_t state {&sink, false, false, alarm.get()};
+
+        auto callback = +[](pa_context *ctx, const pa_sink_info *info, int eol, void *userdata) {
+          auto &check = *static_cast<sink_check_t *>(userdata);
+          if (check.finished) {
+            return;
+          }
+          if (eol < 0) {
+            BOOST_LOG(debug) << "Couldn't query PulseAudio sinks while checking ["sv << *check.target
+                             << "]: "sv << pa_strerror(pa_context_errno(ctx));
+            check.finished = true;
+            check.alarm->ring(-1);
+            return;
+          }
+          if (eol > 0) {
+            check.finished = true;
+            check.alarm->ring(check.found ? 0 : 1);
+            return;
+          }
+          if (info && info->name && check.target && *check.target == info->name) {
+            check.found = true;
+          }
+        };
+
+        op_t op {pa_context_get_sink_info_list(ctx.get(), callback, &state)};
+        if (!op) {
+          BOOST_LOG(error) << "Couldn't create sink availability operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          return false;
+        }
+
+        alarm->wait();
+        return alarm->status() && *alarm->status() == 0;
       }
 
       int set_sink(const std::string &sink) override {

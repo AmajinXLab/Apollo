@@ -23,6 +23,13 @@ namespace platf::mutter_vdisplay {
     std::string stream_path;
   };
 
+  struct display_geometry_t {
+    int offset_x = 0;
+    int offset_y = 0;
+    int env_width = 0;
+    int env_height = 0;
+  };
+
   /**
    * @brief Check if GNOME Mutter ScreenCast Version >= 4 is reachable on the user session bus.
    */
@@ -39,6 +46,12 @@ namespace platf::mutter_vdisplay {
    * @return true if an active session was torn down.
    */
   bool destroy_virtual_display();
+
+  /**
+   * @brief Query Mutter DisplayConfig for the active virtual monitor (Meta-*) geometry.
+   * @return Logical offset and full desktop dimensions, or std::nullopt when unavailable.
+   */
+  std::optional<display_geometry_t> query_virtual_display_geometry(uint32_t virtual_width, uint32_t virtual_height);
 
   /**
    * @brief Return metadata for the currently active virtual display session, if any.

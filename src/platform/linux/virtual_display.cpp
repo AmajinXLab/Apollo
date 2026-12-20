@@ -6,9 +6,14 @@
 #include "virtual_display.h"
 #include "pipewire_frame.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <mutex>
+#include <unordered_map>
+#include <utility>
 
 #include <systemd/sd-bus.h>
 
@@ -23,6 +28,10 @@ namespace platf::mutter_vdisplay {
     constexpr const char *kScreenCastIface = "org.gnome.Mutter.ScreenCast";
     constexpr const char *kSessionIface = "org.gnome.Mutter.ScreenCast.Session";
     constexpr const char *kStreamIface = "org.gnome.Mutter.ScreenCast.Stream";
+    constexpr const char *kDisplayConfigService = "org.gnome.Mutter.DisplayConfig";
+    constexpr const char *kDisplayConfigPath = "/org/gnome/Mutter/DisplayConfig";
+    constexpr const char *kDisplayConfigIface = "org.gnome.Mutter.DisplayConfig";
+    constexpr const char *kVirtualConnectorPrefix = "Meta-";
     constexpr uint32_t kCursorModeEmbedded = 1;
     constexpr int32_t kMinScreenCastVersion = 4;
     constexpr auto kStreamAddedTimeout = std::chrono::seconds(5);
@@ -428,6 +437,293 @@ namespace platf::mutter_vdisplay {
 
   bool is_available() {
     return coordinator().is_available();
+  }
+
+  std::optional<display_geometry_t> query_virtual_display_geometry(uint32_t virtual_width, uint32_t virtual_height) {
+    if (virtual_width == 0 || virtual_height == 0) {
+      return std::nullopt;
+    }
+
+    sd_bus *bus = nullptr;
+    int r = sd_bus_open_user(&bus);
+    if (r < 0) {
+      BOOST_LOG(debug) << "Failed to open user D-Bus session for Mutter DisplayConfig: "sv << std::strerror(-r);
+      return std::nullopt;
+    }
+
+    sd_bus_error bus_error = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = nullptr;
+    r = sd_bus_call_method(
+      bus,
+      kDisplayConfigService,
+      kDisplayConfigPath,
+      kDisplayConfigIface,
+      "GetCurrentState",
+      &bus_error,
+      &reply,
+      ""
+    );
+    if (r < 0) {
+      BOOST_LOG(debug) << "Mutter DisplayConfig.GetCurrentState failed: "sv
+                       << (bus_error.message ? bus_error.message : std::strerror(-r));
+      sd_bus_error_free(&bus_error);
+      sd_bus_flush_close_unref(bus);
+      return std::nullopt;
+    }
+    sd_bus_error_free(&bus_error);
+
+    auto cleanup = [&]() {
+      sd_bus_message_unref(reply);
+      sd_bus_flush_close_unref(bus);
+    };
+
+    uint32_t serial = 0;
+    r = sd_bus_message_read(reply, "u", &serial);
+    if (r < 0) {
+      cleanup();
+      return std::nullopt;
+    }
+
+    // Parse current mode dimensions (physical pixels) for every monitor connector.
+    std::unordered_map<std::string, std::pair<int, int>> current_modes;
+    r = sd_bus_message_enter_container(reply, 'a', "((ssss)a(siiddada{sv})a{sv})");
+    if (r < 0) {
+      cleanup();
+      return std::nullopt;
+    }
+
+    while ((r = sd_bus_message_enter_container(reply, 'r', "(ssss)a(siiddada{sv})a{sv}")) > 0) {
+      const char *connector = nullptr;
+      const char *vendor = nullptr;
+      const char *product = nullptr;
+      const char *serial_str = nullptr;
+      r = sd_bus_message_read(reply, "(ssss)", &connector, &vendor, &product, &serial_str);
+      if (r < 0) {
+        break;
+      }
+
+      std::string connector_name = connector ? connector : "";
+      std::pair<int, int> fallback_mode {0, 0};
+      std::pair<int, int> selected_mode {0, 0};
+      bool has_current = false;
+
+      r = sd_bus_message_enter_container(reply, 'a', "(siiddada{sv})");
+      if (r < 0) {
+        break;
+      }
+      while ((r = sd_bus_message_enter_container(reply, 'r', "siiddada{sv}")) > 0) {
+        const char *mode_id = nullptr;
+        int32_t mode_w = 0;
+        int32_t mode_h = 0;
+        double refresh = 0;
+        double preferred_scale = 0;
+        r = sd_bus_message_read(reply, "siidd", &mode_id, &mode_w, &mode_h, &refresh, &preferred_scale);
+        if (r < 0) {
+          break;
+        }
+
+        r = sd_bus_message_enter_container(reply, 'a', "d");
+        if (r < 0) {
+          break;
+        }
+        double scale_entry = 0;
+        while ((r = sd_bus_message_read(reply, "d", &scale_entry)) > 0) {
+        }
+        if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+          r = -EINVAL;
+          break;
+        }
+
+        bool is_current = false;
+        r = sd_bus_message_enter_container(reply, 'a', "{sv}");
+        if (r < 0) {
+          break;
+        }
+        while ((r = sd_bus_message_enter_container(reply, 'e', "sv")) > 0) {
+          const char *key = nullptr;
+          r = sd_bus_message_read(reply, "s", &key);
+          if (r < 0) {
+            break;
+          }
+          if (key && std::string_view(key) == "is-current") {
+            int value = 0;
+            r = sd_bus_message_enter_container(reply, 'v', "b");
+            if (r < 0) {
+              break;
+            }
+            r = sd_bus_message_read(reply, "b", &value);
+            if (r < 0) {
+              break;
+            }
+            if (sd_bus_message_exit_container(reply) < 0) {
+              r = -EINVAL;
+              break;
+            }
+            is_current = value != 0;
+          } else if (sd_bus_message_skip(reply, "v") < 0) {
+            r = -EINVAL;
+            break;
+          }
+          if (sd_bus_message_exit_container(reply) < 0) {
+            r = -EINVAL;
+            break;
+          }
+        }
+        if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+          r = -EINVAL;
+          break;
+        }
+
+        if (sd_bus_message_exit_container(reply) < 0) {
+          r = -EINVAL;
+          break;
+        }
+
+        if (mode_w > 0 && mode_h > 0) {
+          fallback_mode = {mode_w, mode_h};
+          if (is_current) {
+            selected_mode = {mode_w, mode_h};
+            has_current = true;
+          }
+        }
+      }
+      if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+        r = -EINVAL;
+        break;
+      }
+
+      if (sd_bus_message_skip(reply, "a{sv}") < 0 || sd_bus_message_exit_container(reply) < 0) {
+        r = -EINVAL;
+        break;
+      }
+
+      const auto chosen = has_current ? selected_mode : fallback_mode;
+      if (chosen.first > 0 && chosen.second > 0) {
+        current_modes[connector_name] = chosen;
+      }
+    }
+
+    if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+      BOOST_LOG(debug) << "DisplayConfig monitor parse failed r="sv << r;
+      cleanup();
+      return std::nullopt;
+    }
+    BOOST_LOG(debug) << "DisplayConfig parsed "sv << current_modes.size() << " monitor mode(s)"sv;
+
+    // Parse logical monitor layout and locate the Meta-* virtual monitor.
+    bool found_virtual = false;
+    int virtual_x = 0;
+    int virtual_y = 0;
+    int min_x = std::numeric_limits<int>::max();
+    int min_y = std::numeric_limits<int>::max();
+    int max_x = std::numeric_limits<int>::min();
+    int max_y = std::numeric_limits<int>::min();
+
+    r = sd_bus_message_enter_container(reply, 'a', "(iiduba(ssss)a{sv})");
+    if (r < 0) {
+      cleanup();
+      return std::nullopt;
+    }
+
+    while ((r = sd_bus_message_enter_container(reply, 'r', "iiduba(ssss)a{sv}")) > 0) {
+      int32_t x = 0;
+      int32_t y = 0;
+      double scale = 1.0;
+      uint32_t transform = 0;
+      int primary = 0;
+      r = sd_bus_message_read(reply, "iidub", &x, &y, &scale, &transform, &primary);
+      if (r < 0) {
+        break;
+      }
+
+      bool group_has_virtual = false;
+      int group_width = 0;
+      int group_height = 0;
+
+      r = sd_bus_message_enter_container(reply, 'a', "(ssss)");
+      if (r < 0) {
+        break;
+      }
+      while ((r = sd_bus_message_enter_container(reply, 'r', "ssss")) > 0) {
+        const char *connector = nullptr;
+        const char *vendor = nullptr;
+        const char *product = nullptr;
+        const char *serial_str = nullptr;
+        r = sd_bus_message_read(reply, "ssss", &connector, &vendor, &product, &serial_str);
+        if (r < 0) {
+          break;
+        }
+        const std::string_view connector_view = connector ? connector : "";
+        if (connector_view.starts_with(kVirtualConnectorPrefix)) {
+          group_has_virtual = true;
+        }
+        if (auto mode_it = current_modes.find(std::string(connector_view)); mode_it != current_modes.end()) {
+          int mode_width = mode_it->second.first;
+          int mode_height = mode_it->second.second;
+          if (transform == 1 || transform == 3) {
+            std::swap(mode_width, mode_height);
+          }
+          const double effective_scale = scale > 0.0 ? scale : 1.0;
+          const int logical_width = static_cast<int>(std::lround(mode_width / effective_scale));
+          const int logical_height = static_cast<int>(std::lround(mode_height / effective_scale));
+          group_width = std::max(group_width, logical_width);
+          group_height = std::max(group_height, logical_height);
+        }
+        if (sd_bus_message_exit_container(reply) < 0) {
+          r = -EINVAL;
+          break;
+        }
+      }
+      if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+        r = -EINVAL;
+        break;
+      }
+
+      if (sd_bus_message_skip(reply, "a{sv}") < 0 || sd_bus_message_exit_container(reply) < 0) {
+        r = -EINVAL;
+        break;
+      }
+
+      if (group_has_virtual) {
+        found_virtual = true;
+        virtual_x = x;
+        virtual_y = y;
+        group_width = static_cast<int>(virtual_width);
+        group_height = static_cast<int>(virtual_height);
+      }
+
+      if (group_width > 0 && group_height > 0) {
+        min_x = std::min(min_x, static_cast<int>(x));
+        min_y = std::min(min_y, static_cast<int>(y));
+        max_x = std::max(max_x, static_cast<int>(x) + group_width);
+        max_y = std::max(max_y, static_cast<int>(y) + group_height);
+      }
+    }
+
+    if (r < 0 || sd_bus_message_exit_container(reply) < 0) {
+      BOOST_LOG(debug) << "DisplayConfig logical monitor parse failed r="sv << r;
+      cleanup();
+      return std::nullopt;
+    }
+    cleanup();
+    BOOST_LOG(debug) << "DisplayConfig logical layout found_virtual="sv << found_virtual
+                     << " virtual="sv << virtual_x << ',' << virtual_y
+                     << " extents="sv << min_x << ',' << min_y << '-' << max_x << ',' << max_y;
+
+    if (!found_virtual || min_x >= max_x || min_y >= max_y) {
+      return std::nullopt;
+    }
+
+    display_geometry_t geometry {
+      .offset_x = virtual_x - min_x,
+      .offset_y = virtual_y - min_y,
+      .env_width = max_x - min_x,
+      .env_height = max_y - min_y,
+    };
+    BOOST_LOG(debug) << "Mutter virtual monitor geometry: offset="sv << geometry.offset_x << ',' << geometry.offset_y
+                     << " desktop="sv << geometry.env_width << 'x' << geometry.env_height
+                     << " (virtual "sv << virtual_width << 'x' << virtual_height << ')';
+    return geometry;
   }
 
   std::optional<session_info_t> create_virtual_display(uint32_t width, uint32_t height, uint32_t fps_hz) {

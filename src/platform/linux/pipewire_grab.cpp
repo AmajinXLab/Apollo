@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <pipewire/pipewire.h>
@@ -263,6 +264,33 @@ namespace platf {
           return -1;
         }
 
+        // Resolve the virtual monitor (Meta-*) placement relative to all logical monitors. Mutter
+        // creates the output once the PipeWire stream negotiates; retry briefly until DisplayConfig
+        // reports it, otherwise fall back to a single-monitor desktop at the origin.
+        std::optional<mutter_vdisplay::display_geometry_t> geometry;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+          geometry = mutter_vdisplay::query_virtual_display_geometry(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+          if (geometry) {
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (geometry) {
+          offset_x = geometry->offset_x;
+          offset_y = geometry->offset_y;
+          env_width = geometry->env_width;
+          env_height = geometry->env_height;
+          BOOST_LOG(info) << "Mutter virtual monitor placed at "sv << offset_x << ',' << offset_y
+                          << " in desktop "sv << env_width << 'x' << env_height;
+        } else {
+          offset_x = 0;
+          offset_y = 0;
+          env_width = width;
+          env_height = height;
+          BOOST_LOG(warning) << "Could not query Mutter virtual monitor geometry; assuming origin placement "sv
+                             << width << 'x' << height;
+        }
+
         BOOST_LOG(info) << "PipeWire capture ready on node "sv << node_id_
                         << " ("sv << width << 'x' << height << ", VFR max "sv << req_fps << "Hz)"sv;
         return 0;
@@ -441,8 +469,6 @@ namespace platf {
           }
           self->width = static_cast<int>(negotiated_w);
           self->height = static_cast<int>(negotiated_h);
-          self->env_width = self->width;
-          self->env_height = self->height;
           self->staging_buf_.resize(frame_bytes);
           self->format_negotiated_ = true;
         }
@@ -503,7 +529,12 @@ namespace platf {
           return;
         }
         auto &d = spa_buf->datas[0];
-        if (!d.data || !d.chunk || d.chunk->size == 0) {
+        if (!d.data || !d.chunk) {
+          return;
+        }
+        // Mutter's embedded-cursor stream reports cursor-only updates as zero-sized corrupted
+        // chunks (no new framebuffer contents), so treat them as a no-op instead of a video frame.
+        if (d.chunk->size == 0) {
           return;
         }
         if (d.type != SPA_DATA_MemFd && d.type != SPA_DATA_MemPtr) {
