@@ -29,8 +29,8 @@
 
 | Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `T-008` | M2 | Audit Ubuntu 26.04 build/runtime deps (`libpipewire-0.3-dev`, `sd-bus` vs `gio-2.0`, submodules) & write `install-deps-ubuntu.sh` | `FR-001`, `FR-007` | `T-007` | Exact Ubuntu 26.04 package list verified; D-Bus lib chosen; script installs cleanly | Dry-run + real install & `cmake` configure | `TODO` |
-| `T-009` | M2 | Compile baseline Apollo (unmodified Linux backends) on Ubuntu 26.04 | `FR-001` | `T-008` | Clean CMake + Ninja build producing runnable Apollo binary | Build exit 0 + `./build/sunshine --version` | `TODO` |
+| `T-008` | M2 | Audit Ubuntu 26.04 build/runtime deps (`libpipewire-0.3-dev`, `sd-bus` vs `gio-2.0`, submodules) & write `install-deps-ubuntu.sh` | `FR-001`, `FR-007` | `T-007` | Exact Ubuntu 26.04 package list verified; `sd-bus` chosen (`ADR-007`); script installs cleanly & 11 Linux submodules initialized | `install-deps-ubuntu.sh --dry-run` + install exit 0 (`cmake 4.2.3`, `ninja 1.13.2`, `wayland-scanner 1.24.0`, `libpipewire-0.3 1.6.2`, `libsystemd 259`) + `libavcodec.a` (`16M`) | `DONE` |
+| `T-009` | M2 | Compile baseline Apollo (unmodified Linux backends) on Ubuntu 26.04 | `FR-001` | `T-008` | Clean CMake + Ninja build producing runnable Apollo binary | `cmake --build build -j3` exit 0 (287/287, 9m31s, Boost 1.89.0 FetchContent, Web UI 4.26s); `./build/sunshine` (`32M`) `--help` exit 0; `build/` gitignored | `DONE` |
 | `T-010` | M2 | Add `99-apollo-uinput.rules` & verify non-root `/dev/uinput` AND `/dev/dri/renderD128` access | `FR-005`, `NFR-002` | `T-007` | Non-root user can open `/dev/uinput` (scoped `GROUP="input"` or `uaccess`) & `/dev/dri/renderD128` | `udevadm` reload + non-root open check | `TODO` |
 
 ## Milestone M3 — Mutter ScreenCast Virtual Display & PipeWire Backend

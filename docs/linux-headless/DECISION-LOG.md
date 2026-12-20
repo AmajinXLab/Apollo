@@ -69,3 +69,14 @@
   2. Rename to `com.amajinxlab.Apollo` — Clean fork identity, but requires renaming 5+ upstream files and creates rebase conflicts.
 - **Decision:** Keep `PROJECT_FQDN` as `dev.lizardbyte.app.Sunshine` for MVP. For side-by-side coexistence with Sunshine in M4, use a separate `systemd --user` service name (e.g., `apollo-headless.service`) under `scripts/linux-headless/`.
 - **Consequences & Trade-offs:** Default `.desktop`/tray metadata still uses Sunshine's ID; easy upstream sync preserved.
+
+## ADR-007 — Use `sd-bus` (`libsystemd-dev`) Over `gio-2.0` for Mutter D-Bus Integration
+- **Date:** 2026-12-20
+- **Status:** `Accepted`
+- **Linked Ref:** `FR-002`, `NFR-002`, `T-008`
+- **Context:** The M3 `mutter_session_coordinator` (`virtual_display.{h,cpp}`) needs a D-Bus client library to talk to `org.gnome.Mutter.ScreenCast` (`CreateSession`, `RecordVirtual`, `PipeWireStreamAdded`, `Stop`).
+- **Options Considered:**
+  1. `gio-2.0` (`libglib2.0-dev`) — Familiar GLib event loop, but adds heavier GLib/GObject API boilerplate inside a C++ backend.
+  2. `sd-bus` (`libsystemd-dev`, version `259.9-0ubuntu0.1` on Ubuntu 26.04) — Lightweight C API, built into the systemd stack, no GLib main loop required for D-Bus calls/signals.
+- **Decision:** Choose `sd-bus` (`libsystemd-dev`) for the Mutter ScreenCast D-Bus controller in M3.
+- **Consequences & Trade-offs:** Ties the Mutter controller to systemd-based Linux distros (acceptable since MVP targets Ubuntu 26.04 GNOME Wayland). `libsystemd` pkg-config module name is `libsystemd` (version `259`).
