@@ -342,6 +342,34 @@ namespace proc {
       display_device::reset_persistence();
     }
 
+#elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+    if (
+      config::video.headless_mode        // Headless mode
+      || launch_session->virtual_display // User requested virtual display
+      || _app.virtual_display            // App is configured to use virtual display
+      || !video::allow_encoder_probing() // No active display presents
+    ) {
+      uint32_t target_fps_hz = launch_session->fps ? static_cast<uint32_t>(launch_session->fps) : 60u;
+      if (target_fps_hz >= 1000u) {
+        target_fps_hz = (target_fps_hz + 500u) / 1000u;
+      }
+
+      auto vdisplay = platf::mutter_vdisplay::create_virtual_display(render_width, render_height, target_fps_hz);
+      if (vdisplay) {
+        launch_session->virtual_display = true;
+        this->virtual_display = true;
+        this->display_name = vdisplay->display_name;
+        config::video.output_name = this->display_name;
+        BOOST_LOG(info) << "Mutter Virtual Display ready at "sv << vdisplay->display_name
+                        << " ("sv << render_width << 'x' << render_height << '@' << target_fps_hz << "Hz)"sv;
+      } else {
+        launch_session->virtual_display = false;
+        BOOST_LOG(error) << "Failed to create Mutter virtual display; headless virtual display unavailable."sv;
+      }
+    }
+
+    display_device::configure_display(config::video, *launch_session);
+
 #else
 
     display_device::configure_display(config::video, *launch_session);
@@ -775,6 +803,17 @@ namespace proc {
       } else {
         display_device::revert_configuration();
       }
+#elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+    bool used_virtual_display = this->virtual_display || (_launch_session && _launch_session->virtual_display);
+    if (used_virtual_display) {
+      if (platf::mutter_vdisplay::destroy_virtual_display()) {
+        BOOST_LOG(info) << "Mutter Virtual Display removed successfully"sv;
+      } else {
+        BOOST_LOG(warning) << "Mutter Virtual Display remove returned false (may already be stopped)"sv;
+      }
+    }
+    if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
+      display_device::revert_configuration();
 #else
     if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
       display_device::revert_configuration();
@@ -1448,8 +1487,12 @@ namespace proc {
     }
 
     // Virtual Display entry
-  #ifdef _WIN32
+  #if defined(_WIN32) || defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+    #ifdef _WIN32
     if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
+    #else
+    if (platf::mutter_vdisplay::is_available()) {
+    #endif
       proc::ctx_t ctx;
       ctx.idx = std::to_string(i);
       ctx.uuid = VIRTUAL_DISPLAY_UUID;

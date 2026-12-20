@@ -62,6 +62,8 @@ elseif(UNIX)  # Linux
             "Enable building vaapi specific code." ON)
     option(SUNSHINE_ENABLE_WAYLAND
             "Enable building wayland specific code." ON)
+    option(SUNSHINE_ENABLE_MUTTER_PIPEWIRE
+            "Enable GNOME Mutter ScreenCast virtual display and PipeWire capture backend." ON)
     option(SUNSHINE_ENABLE_X11
             "Enable X11 grab if available." ON)
 endif()

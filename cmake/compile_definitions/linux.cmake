@@ -164,12 +164,33 @@ if(X11_FOUND)
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp")
 endif()
 
+# mutter virtual display + pipewire (ADR-003, ADR-007)
+set(MUTTER_PIPEWIRE_FOUND OFF)
+if(${SUNSHINE_ENABLE_MUTTER_PIPEWIRE})
+    pkg_check_modules(LIBPIPEWIRE libpipewire-0.3)
+    pkg_check_modules(LIBSYSTEMD libsystemd)
+    if(LIBPIPEWIRE_FOUND AND LIBSYSTEMD_FOUND)
+        set(MUTTER_PIPEWIRE_FOUND ON)
+    else()
+        message(STATUS "Mutter/PipeWire backend disabled (libpipewire-0.3=${LIBPIPEWIRE_FOUND}, libsystemd=${LIBSYSTEMD_FOUND})")
+    endif()
+endif()
+if(MUTTER_PIPEWIRE_FOUND)
+    add_compile_definitions(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+    include_directories(SYSTEM ${LIBPIPEWIRE_INCLUDE_DIRS} ${LIBSYSTEMD_INCLUDE_DIRS})
+    list(APPEND PLATFORM_LIBRARIES ${LIBPIPEWIRE_LIBRARIES} ${LIBSYSTEMD_LIBRARIES})
+    list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/virtual_display.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/virtual_display.cpp")
+endif()
+
 if(NOT ${CUDA_FOUND}
         AND NOT ${WAYLAND_FOUND}
+        AND NOT ${MUTTER_PIPEWIRE_FOUND}
         AND NOT ${X11_FOUND}
         AND NOT (${LIBDRM_FOUND} AND ${LIBCAP_FOUND})
         AND NOT ${LIBVA_FOUND})
-    message(FATAL_ERROR "Couldn't find either cuda, wayland, x11, (libdrm and libcap), or libva")
+    message(FATAL_ERROR "Couldn't find either cuda, wayland, mutter-pipewire, x11, (libdrm and libcap), or libva")
 endif()
 
 # tray icon

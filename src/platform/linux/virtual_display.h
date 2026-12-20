@@ -1,0 +1,52 @@
+/**
+ * @file src/platform/linux/virtual_display.h
+ * @brief GNOME Mutter ScreenCast virtual display coordinator (sd-bus).
+ */
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace platf::mutter_vdisplay {
+  inline constexpr std::string_view display_name_prefix = "mutter-pw:";
+
+  struct session_info_t {
+    uint32_t node_id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t fps = 0;
+    std::string display_name;
+    std::string session_path;
+    std::string stream_path;
+  };
+
+  /**
+   * @brief Check if GNOME Mutter ScreenCast Version >= 4 is reachable on the user session bus.
+   */
+  bool is_available();
+
+  /**
+   * @brief Create a single active Mutter RecordVirtual session (cursor-mode = 1, embedded).
+   * @return Session metadata containing the PipeWire node_id, or std::nullopt on failure/conflict.
+   */
+  std::optional<session_info_t> create_virtual_display(uint32_t width, uint32_t height, uint32_t fps_hz);
+
+  /**
+   * @brief Invoke pre-stop callback (disconnect PipeWire) then call Mutter Session.Stop().
+   * @return true if an active session was torn down.
+   */
+  bool destroy_virtual_display();
+
+  /**
+   * @brief Return metadata for the currently active virtual display session, if any.
+   */
+  std::optional<session_info_t> active_session();
+
+  /**
+   * @brief Register a hook called immediately before Mutter Session.Stop() during teardown.
+   */
+  void set_pre_stop_callback(std::function<void()> cb);
+}  // namespace platf::mutter_vdisplay
