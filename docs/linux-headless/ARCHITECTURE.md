@@ -94,10 +94,20 @@ scripts/linux-headless/
 ├── install-deps-ubuntu.sh       # (New) Provision build & runtime packages for Ubuntu 26.04 (24.04 marked untested until verified)
 ├── 60-apollo-uinput.rules       # (New) Scoped udev rule (prefix 60- required so TAG+="uaccess" runs before 73-seat-late.rules)
 ├── setup-device-permissions.sh  # (New) Install udev rule, modules-load config, input/render group membership
-└── setup-user-service.sh        # (New) Install systemd --user unit (apollo-headless.service) & verify linger/uinput/renderD128/Mutter
+└── setup-user-service.sh        # (Implemented T-015) Install systemd --user unit (apollo-headless.service) & verify linger/uinput/renderD128/Mutter/PipeWire
 ```
 
 *(Exact filenames may be refined during implementation if Apollo's CMake target layout benefits from a cleaner split.)*
+
+### 4.6 User Service & Deployment Model (`T-015`, Verified)
+
+- **Build/install:** `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSUNSHINE_ENABLE_CUDA=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5` then `cmake --build build` and `sudo cmake --install build`. The binary compiles `SUNSHINE_ASSETS_DIR` at configure time (`/usr/local/assets` for default prefix), so `assets/web/index.html` and `assets/shaders/opengl/` must exist at the matching prefix. For coexistence with an existing Sunshine package, configure a distinct `CMAKE_INSTALL_PREFIX` (e.g. `/opt/apollo-headless`) and pass `--prefix` to `setup-user-service.sh`.
+- **Unit name & isolation:** `apollo-headless.service` only; never writes/overwrites `sunshine.service`. `PROJECT_FQDN` remains `dev.lizardbyte.app.Sunshine` (`ADR-006`).
+- **systemd --user unit:** `WantedBy=gnome-session.target`, `PartOf=gnome-session.target`, `After=gnome-session.target graphical-session.target pipewire.service pipewire-pulse.service`, `Wants=pipewire.service pipewire-pulse.service`, `Type=simple`, `ExecStartPre=/usr/bin/timeout 30s /bin/sh -c 'until busctl --user list | grep -q org.gnome.Mutter.ScreenCast; do sleep 1; done'`, `Restart=on-failure`, `RestartSec=5s`.
+- **Prerequisite checks in script:** `Linger=yes` for target user (enables if needed), non-root read/write on `/dev/uinput` and `/dev/dri/renderD128`, `org.gnome.Mutter.ScreenCast` on user bus, active `pipewire.service` + `pipewire-pulse.service`, unit enabled. `--dry-run`, `--start`, `--uninstall`, `--prefix`, `--binary`, `--assets-dir` supported.
+- **Live validation:** service active/enabled; `MainPID` runs `/usr/local/bin/sunshine`; ports `47984/47989/47990/48010` listening; `gnome-remote-desktop` stays active on `3389`; Web UI `GET /` → `307 /welcome`, `GET /welcome` → `200`; clean stop/uninstall removes process and leaves no `Meta-*` output.
+- **Startup caveat:** `Linger=yes` keeps the user manager alive but does not create a GNOME session; because the unit is bound to `gnome-session.target`, it starts automatically after GNOME login. Target host enables GDM automatic login (`AutomaticLoginEnable=true`). GDM pre-login screen behavior remains an explicitly manual test (`T-011`/QA checklist).
+- **Known non-blocker:** `Gamepad ds5` may log `Permission denied` for `/dev/uhid` before a fresh login applies supplementary `input`/`render` group membership; does not affect mouse/keyboard/audio MVP.
 
 ---
 
@@ -106,7 +116,7 @@ scripts/linux-headless/
 1. **Variable Framerate (`framerate=0/1`):** Mutter `RecordVirtual` advertises `framerate=0/1` and `max-framerate=60/1`. Forcing a fixed `framerate=30/1` fails with `no more input formats`. The PipeWire backend **must** negotiate variable framerate.
 2. **SHM vs DMA-BUF Path (`ADR-008`):** Phase 0 showed Mutter offers both `DMA-BUF` (with modifiers) and `SHM` buffers (`BGRx`/`BGRA`). MVP supports **SHM (`SPA_DATA_MemFd`/`MemPtr`) only**, copied into a packed staging buffer for `va_ram_t` encode; DMA-BUF zero-copy import is deferred post-MVP. Incomplete, short, or invalid-stride buffers are rejected without advancing `staging_seq_`/timestamp, so Apollo never publishes mixed old/new pixels. Dimensions are bounded (`≤16384 px` per axis, `≤512 MiB` packed frame, fps `≤1000`) to avoid overflow/excess allocation.
 3. **Clean Teardown:** If Apollo exits abruptly or a stream stops, Mutter's `Session.Stop()` must be called (or rely on D-Bus disconnect cleanup) so no orphan virtual monitors remain.
-4. **Lock Screen & Pre-Login:** Behavior of `RecordVirtual` while GNOME screen is locked or at GDM login has **not yet been verified** (`T-011`). Keep `gnome-remote-desktop` (port `3389`) active on target PC #1 during testing.
+4. **Lock Screen & Pre-Login:** Behavior of `RecordVirtual` while GNOME screen is locked or at GDM login has **not yet been verified** (`T-011`). `apollo-headless.service` is bound to `gnome-session.target` and the target PC uses GDM auto-login; `Linger=yes` alone does not create a GNOME session at the login screen. Keep `gnome-remote-desktop` (port `3389`) active on target PC #1 during testing.
 5. **Embedded Cursor & Cursor-Only Chunks:** With `cursor-mode=1` (embedded cursor), Mutter 50.1 emits cursor-only updates as zero-sized chunks flagged `SPA_CHUNK_FLAG_CORRUPTED` (`size=0`). `pipewire_grab.cpp` treats these as no-ops; the cursor is painted into full frames (forced cursor overlay) triggered by actual UI damage. Absolute pointer mapping was validated against those full frames (`T-014a`).
 6. **Audio Capture & Sink Switching:** Linux audio uses libpulse against PipeWire (`pipewire-pulse`). `sink_info()` creates `sink-sunshine-stereo/-surround51/-surround71` null sinks for virtual audio; `microphone()` records `<sink>.monitor`; `set_sink()` switches/default-restores the default sink; `is_sink_available()` validates sink existence before releasing/restoring contexts so unavailable sinks trigger retry rather than hanging cleanup.
 
@@ -116,8 +126,8 @@ scripts/linux-headless/
 
 - **Service runs as non-root user (`systemd --user`, e.g., `apollo-headless.service`).**
 - **No `CAP_SYS_ADMIN`** required for the Mutter/PipeWire backend.
-- **Device permissions to verify in `T-010`:**
+- **Device permissions (verified `T-010`, `T-015`):**
   - `/dev/uinput`: scoped access (`GROUP="input"` or `TAG+="uaccess"`, mode `0660`), never world-writable `0666`.
   - `/dev/dri/renderD128`: verify non-root service user has `render` / seat ACL access for `h264_vaapi` (`src/platform/linux/vaapi.cpp:518-550`).
-- **Session startup & coexistence (`F-5`):** Verify that `apollo-headless.service` starts with usable GNOME D-Bus & PipeWire state (note: `Linger=yes` alone does not guarantee an active GNOME login session) and document coexistence with `gnome-remote-desktop` (RDP port `3389`).
+- **Session startup & coexistence (`F-5`, verified `T-015`):** `apollo-headless.service` starts after GNOME session login with usable user D-Bus/PipeWire state (`gnome-session.target` active; `Linger=yes` alone does not guarantee a GNOME session). `gnome-remote-desktop` (RDP port `3389`) remains active and unaffected; Apollo uses GameStream ports `47984/47989/47990/48010`. Details in `HEADLESS-GUIDE.md` and `QA-REPORT.md`.
 - Never commit TLS certs, pairing keys, passwords, or `.env` files to `AmajinXLab/Apollo`.

@@ -1,6 +1,6 @@
 # Next Actions — AmajinXLab/Apollo Linux Headless
 
-1. **[Priority 1]** (`T-015`) — After user approval, add `setup-user-service.sh` (`apollo-headless.service`), handle permanent asset installation (`SUNSHINE_ASSETS_DIR` / `cmake --install`), write headless setup guide, and run Gate G6/G7 clean-check + live Moonlight/Artemis QA (pointer/keyboard/scroll/audio playback + host/virtual sink capture, desktop app startup, `gnome-remote-desktop` port `3389` coexistence).
-2. **[Priority 2]** (`T-011` manual) — Verify lock-screen & physical-monitor-unplugged behavior (can be folded into the `T-015` manual QA pass).
-3. **[Priority 3]** — Commit & push the completed `T-014a`/`T-014b` implementation and updated `docs/linux-headless/` on branch `feat/linux-headless` once instructed.
-4. **[Optional / low priority]** — Re-check `Gamepad ds5` `/dev/uhid` permission warning after a fresh user session (supplementary `input` group already added in `T-010`).
+1. **[Priority 1 — Manual QA]** Complete the manual checklist in `QA-REPORT.md`: pair a real Moonlight/Artemis client, confirm pointer/keyboard/scroll, video (`h264_vaapi`) quality, audio playback from host and virtual `.monitor` sinks, teardown without orphan `Meta-*`, and `gnome-remote-desktop` port `3389` coexistence. This is the remaining prerequisite for Gate G6 (QA Approval) and G7 (Release Approval).
+2. **[Priority 2 — Manual T-011]** Verify lock-screen behavior and physical-monitor-unplugged boot/stream (and optional full reboot confirming GDM auto-login starts `apollo-headless.service`).
+3. **[Priority 3 — Optional]** Re-check `Gamepad ds5` `/dev/uhid` permission warning after a fresh login (supplementary `input` group already added in `T-010`); not a blocker for mouse/keyboard/audio MVP.
+4. **[Done]** `T-015` automated work committed & pushed on `feat/linux-headless`: `setup-user-service.sh`, `HEADLESS-GUIDE.md`, `QA-REPORT.md`, AIDF docs; assets installed to `/usr/local`; service verified active/enabled.

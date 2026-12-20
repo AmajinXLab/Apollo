@@ -4,10 +4,10 @@
 - **Repository:** `https://github.com/AmajinXLab/Apollo` (local: `/home/jalaludinamd/src/Apollo`)
 - **Active Branch:** `feat/linux-headless` (base: `adc5c5a0`)
 - **Upstream Remote:** `https://github.com/ClassicOldSong/Apollo.git`
-- **Active Phase:** Milestone M3 automated work complete (`T-013`, `T-013a`, `T-014a`, `T-014b` DONE; `T-011` manual lock-screen/unplugged pending); M4 `T-015` next
-- **Gates Passed:** **G0**, **G1**, **G3**, **G4** (all Codex review findings `F-1`–`F-7` addressed)
-- **Active Milestone:** M3 — Mutter ScreenCast Virtual Display & PipeWire Backend (automated); M4 `T-015` pending go-ahead
-- **Revision Queue Summary:** 0 `Queued`, 0 `Planned`, 2 `Done` (`REV-001`, `REV-002`; see `REVISIONS.md`)
+- **Active Phase:** Milestone M4 automated work complete (`T-015` automated PASS; manual Moonlight/Artemis + `T-011` lock-screen/unplugged QA and Gate G6/G7 sign-off pending)
+- **Gates Passed:** **G0**, **G1**, **G3**, **G4** (all Codex review findings `F-1`–`F-7` addressed), **G5** (T-015 automated validation)
+- **Active Milestone:** M4 — Reusable Fork Packaging & QA Release (`T-015` `IN_PROGRESS`, awaiting manual QA & G6/G7 user sign-off)
+- **Revision Queue Summary:** 0 `Queued`, 0 `Planned`, 3 `Done` (`REV-001`, `REV-002`, `REV-003`; see `REVISIONS.md`)
 - **Latest Verification Status:**
   - Phase 0 PoC (`poc_mutter_virtual.py`): **PASS** — `org.gnome.Mutter.ScreenCast` (`Version = 4`, `RecordVirtual`) delivered 10/10 `BGRx` frames (`1280×720`, `framerate=0/1`, `max-framerate=60/1`, DMA-BUF + SHM) and stopped cleanly.
   - Intel VAAPI Encode (`renderD128`, `iHD`): **`h264_vaapi` PASS**; **`hevc_vaapi` FAIL** (`No usable encoding entrypoint found`).
@@ -22,7 +22,8 @@
   - Capture Hardening & SHM Decision (`T-013a`, `ADR-008`): **PASS** — `pipewire_frame.h` validates dimensions/overflow (`≤16384 px`, `≤512 MiB`, fps `≤1000`) before D-Bus session creation and copies only complete frames; malformed/short/invalid-stride buffers are dropped with throttled warning and do not advance `staging_seq_`. Build exit 0 (`sunshine-0.0.0.2156416b.dirty`); helper test `PIPEWIRE_FRAME_HARDENING_TEST=PASS` (exact + padded stride, short/undersized/null rejected, 8K accepted); `./build/sunshine --help` exit 0. MVP capture path decided: SHM `MemFd`/`MemPtr`; DMA-BUF deferred post-MVP.
   - Input Capability & Pointer Mapping (`T-014a`): **PASS** — `has_uinput_access()` gates `pen_touch` (`CAPS=0x3`) and logs `/dev/uinput` remediation hint; `query_virtual_display_geometry()` parses Mutter `DisplayConfig` (`Meta-0` at `1920,0`, desktop `3200×1080` / `2944×1080` / `3520×1080` for `1280×720` / `1024×768` / `1600×900`); absolute pointer injection lands embedded cursor on requested low/high targets (`18×22 px` bbox) at all three resolutions, `T014A_RESULT=PASS`; full build + `--help` exit 0.
   - Headless Audio Capture (`T-014b`): **PASS** — `is_sink_available()` implemented via `pa_context_get_sink_info_list`; live tone capture from default host `.monitor` and `sink-sunshine-stereo.monitor` (`peak=0.250`, `rms=0.173` both channels), virtual null-sink creation/detection/selection/restore and missing/empty sink rejection all PASS (`T014B_RESULT=PASS`); default sink restored and null sinks unloaded after run.
-- **Active Blockers:** None.
+  - User Service & Deployment (`T-015`, automated): **PASS** — `scripts/linux-headless/setup-user-service.sh` (`--help`, `--dry-run`, install/enable, `--start`, `--uninstall`, missing binary/assets errors) verified; unit `apollo-headless.service` installed under `~/.config/systemd/user/` (`WantedBy`/`PartOf=gnome-session.target`, `After=gnome-session.target graphical-session.target pipewire.service pipewire-pulse.service`, `ExecStartPre` waits ≤30s for `org.gnome.Mutter.ScreenCast`, `Restart=on-failure`); `systemd-analyze --user verify` clean; `sudo cmake --install build` installed `/usr/local/bin/sunshine` + `/usr/local/assets` (`3.3M`) + icons/desktop files; live logs `Apollo version: 0.0.0.056cb6df`, `Found display [wayland-0]`, `Screencasting with Mutter PipeWire`, `Found H.264 encoder: h264_vaapi [vaapi]`, `Configuration UI available at [https://localhost:47990]`; ports `47984/47989/47990/48010` listening with `gnome-remote-desktop` `3389` active; `GET /` → `307 /welcome`, `GET /welcome` → `200`; stop/uninstall leaves no `sunshine` process or orphan `Meta-*`; no existing `sunshine.service` modified. Docs: `docs/linux-headless/HEADLESS-GUIDE.md`, `QA-REPORT.md`; commit/push `feat/linux-headless`.
+- **Active Blockers:** None for automated work. **Manual pending:** interactive Moonlight/Artemis streaming QA (pointer/keyboard/scroll/audio playback), `T-011` lock-screen & monitor-unplugged behavior, Gate G6/G7 user sign-off.
 - **Confirmed MVP Decisions (`T-007`, `ADR-007`):**
   1. DE scope: **GNOME Wayland only**.
   2. Codec scope: **H.264 VAAPI** (`renderD128`, `iHD`).
@@ -30,4 +31,4 @@
   4. `ADR-007`: Use `sd-bus` (`libsystemd-dev`) over `gio-2.0` for Mutter D-Bus integration.
   5. `ADR-008`: SHM (`MemFd`/`MemPtr`) is the supported MVP capture path; DMA-BUF zero-copy deferred post-MVP.
   6. Cursor mode: **`embedded`** (`cursor-mode = 1`); multi-client: **single active virtual session**; no silent fallback claim to `kms`/`x11` when Mutter D-Bus is unavailable.
-- **Next Step:** Await user go-ahead, then commit/push current uncommitted `T-014a`/`T-014b` implementation + docs and execute **`T-015`** (user service packaging, assets install, clean-PC walkthrough, and manual Moonlight/Artemis + lock-screen/unplugged QA).
+- **Next Step:** Perform the manual QA checklist in `QA-REPORT.md` (interactive Moonlight/Artemis pointer/keyboard/scroll/audio playback + `T-011` lock-screen/unplugged); then obtain Gate G6 (QA Approval) and G7 (Release Approval) sign-off. Current `feat/linux-headless` commit is pushed to `AmajinXLab/Apollo`.
