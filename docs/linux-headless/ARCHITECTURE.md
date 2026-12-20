@@ -59,20 +59,25 @@ All paths below were verified directly in the cloned repository (`adc5c5a0`):
 - Because `node_id` from Mutter is **per-session** while `src/platform/linux/misc.cpp:921-981` registers capture sources globally, a lightweight **`mutter_session_coordinator`** (in `virtual_display.{h,cpp}`) owns the active Mutter D-Bus session and exposes the active `node_id` + geometry to the PipeWire `display_t` implementation (`pipewire_grab.cpp`).
 - On `display_t::capture(...)` reinit or stream stop, `pipewire_grab.cpp` disconnects from the PipeWire stream cleanly **before** the coordinator invokes `Session.Stop()` on Mutter.
 
-### 4.2 Three Separate Resolution Layers (`F-2`)
-Do **not** conflate these three steps:
-1. **Virtual monitor logical size (Mutter):** Created/initialized from client-requested `width × height` in `launch_session` (`src/nvhttp.cpp:416-462`) when `RecordVirtual` starts (verify exact Mutter 18 sizing behavior in `T-011`).
+### 4.2 Three Separate Resolution Layers (`F-2`) — Empirically Verified (`T-011`)
+Do **not** conflate these three steps, though Mutter 18 couples (1) and (2) automatically once connected:
+1. **Virtual monitor logical size (Mutter):** Empirically verified on GNOME Shell 50.1 (Mutter 18) — negotiating PipeWire caps `width × height` automatically sizes `Meta-0` to the exact requested logical mode (`1280×720@60`, `1600×900@60`, `1920×1080@60`). No separate `DisplayConfig.ApplyMonitorsConfig` resize call is needed for initial sizing.
 2. **PipeWire stream format negotiation:** Negotiate `BGRx`/`BGRA`, `framerate=0/1` + `max-framerate`, and requested `width × height` (fall back cleanly with explicit log if exact size/modifier fails).
 3. **Apollo encoder output dimensions:** Match negotiated buffer dimensions (`vaapi` `h264_vaapi`), scaling or failing explicitly rather than silently cropping.
+- **Side effect observed with physical monitor attached:** While `Meta-0` (`60 Hz`) was active alongside `DP-1`, Mutter dropped `DP-1` from `180.0 Hz` to `60.0 Hz`, then restored `DP-1` to `180.0 Hz` upon `Session.Stop()`.
 
 ### 4.3 Cursor Mode & Pointer Coordinate Mapping (`F-3`)
-- **MVP cursor mode:** **`embedded`** (`cursor-mode = 1` in Mutter `RecordVirtual`, so Mutter renders the cursor into the frame). This avoids duplicate/missing cursor bugs in MVP; `metadata` cursor mode is deferred post-MVP.
-- **Coordinate mapping:** Validate `inputtino` absolute pointer coordinates against the virtual monitor's actual logical geometry at both default (`1280×720`) and non-default resolutions (`T-013`).
+- **MVP cursor mode:** **`embedded`** (`cursor-mode = 1` in Mutter `RecordVirtual`, so Mutter renders the cursor into the frame). Verified working in `T-011` (`8/8` buffers at `1600×900` and `1920×1080`). `metadata` cursor mode is deferred post-MVP.
+- **Coordinate mapping:** Validate `inputtino` absolute pointer coordinates against the virtual monitor's actual logical geometry (`Meta-0` placed at e.g. `(1920, 0)` when `DP-1` is present, or `(0, 0)` when headless) at both default (`1280×720`) and non-default resolutions (`T-014a`).
 
 ### 4.4 Ownership, Concurrency & Crash Cleanup (`F-4`)
 - **MVP concurrency:** **Single active virtual session** (explicitly log/reject a second simultaneous virtual-display creation request rather than silently colliding).
 - **Teardown order:** (1) Stop Apollo capture loop & disconnect PipeWire stream → (2) Call Mutter `Session.Stop()` → (3) Clear active `node_id` and geometry.
-- **Failure modes to test empirically (`T-011`, `T-012`):** Repeated disconnect/reconnect, second client attempt, Apollo `SIGKILL`/crash (verify whether Mutter cleans up on D-Bus peer disconnect), and Mutter/session restart.
+- **Empirically verified (`T-011`):**
+  - Repeated disconnect/reconnect (2 consecutive cycles): **PASS** (`5/5` frames each, clean `Meta-0` removal and `DP-1` restore to `180 Hz`).
+  - Apollo **`SIGKILL` crash** (no `Session.Stop()`): **PASS** — Mutter automatically destroyed `Meta-0` and removed PipeWire node `75` within `1.5s` on D-Bus peer disconnect.
+  - `gnome-remote-desktop` coexistence: **PASS** (`active`, `enabled`, port `3389` unaffected; pre-existing node `94` untouched).
+  - **Still pending manual verification:** Lock-screen behavior, physical-monitor-unplugged boot/stream, and Mutter/session restart.
 
 ### 4.5 Planned New / Modified Files (Minimal Footprint)
 
