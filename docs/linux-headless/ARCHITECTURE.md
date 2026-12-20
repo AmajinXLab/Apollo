@@ -1,0 +1,114 @@
+# System Architecture — AmajinXLab/Apollo Linux Headless
+
+- **Status:** Approved v1.0 (Gate **G3** passed after Codex review `F-1`–`F-7`)
+- **Last Updated:** 2026-12-20
+- **Basis:** Verified source inspection + Codex read-only analysis + Phase 0 live PoC on Ubuntu 26.04.1 / GNOME Shell 50.1
+
+---
+
+## 1. Tech Stack & Verified Baseline
+
+| Layer | Choice | Status / Evidence | Rejected Alternatives |
+| :--- | :--- | :--- | :--- |
+| **Core Host** | `AmajinXLab/Apollo` (C++, CMake/Ninja, GPL-3.0) | Forked from `ClassicOldSong/Apollo` @ `adc5c5a0` | Vanilla Sunshine (lacks Apollo permission system & virtual-display UX) |
+| **Virtual Display** | GNOME `org.gnome.Mutter.ScreenCast` (`Version = 4`, `RecordVirtual`) | **Verified in Phase 0 PoC** (`poc_mutter_virtual.py`) | `VKMS` (multi-DRM device / Mutter adoption / cross-device DMA-BUF risk — see `ADR-003`) |
+| **Video Capture** | **PipeWire 1.6.2** (`libpipewire-0.3`) | **Verified in Phase 0 PoC:** 10/10 `BGRx` frames received (`1280×720`, `framerate=0/1`, `max-framerate=60/1`, DMA-BUF modifiers + SHM) | `wlgrab` (requires `zwlr_screencopy_manager_v1`, unsupported by GNOME Mutter); `kmsgrab` (needs `CAP_SYS_ADMIN` & active DRM scanout) |
+| **Video Encode** | **Intel VAAPI (`iHD_drv_video.so`, `/dev/dri/renderD128`) — H.264** | **Verified in Phase 0 PoC:** `h264_vaapi` 1280×720@60 OK | `hevc_vaapi` (currently fails on default free `iHD` driver: `No usable encoding entrypoint found`) |
+| **Audio Capture** | PipeWire (`PulseAudio on PipeWire 1.6.2`) | **Verified active** on target PC | — |
+| **Input Injection** | Existing `inputtino` (`src/platform/linux/input/inputtino.cpp`) + `udev` rule for `/dev/uinput` | Existing in Apollo; needs udev rule (`/dev/uinput` is currently `crw------- root:root`) | `libei` migration (deferred post-MVP to keep scope focused) |
+| **Service Model** | `systemd --user` service (`Linger=yes`) | **Verified** `XDG_RUNTIME_DIR=/run/user/1000` & session D-Bus active | System daemon (lacks user Wayland socket & session D-Bus needed for Mutter) |
+
+---
+
+## 2. System Topology & Data Flow
+
+```mermaid
+flowchart LR
+    Client["Moonlight / Artemis Client"] -->|RTSP + Resolution/FPS| Core["Apollo Core (src/process.cpp, src/nvhttp.cpp)"]
+    Core -->|Virtual Display Lifecycle| VDisp["Linux Virtual Display Provider (Mutter D-Bus)"]
+    VDisp -->|CreateSession / RecordVirtual / Stop| Mutter["GNOME Shell 50.1 / Mutter 18"]
+    Mutter -->|PipeWireStreamAdded node_id| PW["PipeWire Capture Backend (libpipewire-0.3)"]
+    Mutter -->|BGRx/BGRA Frames (DMA-BUF or SHM, VFR 0/1)| PW
+    PW -->|Convert / Import Frame| VA["Intel VAAPI Encode (h264_vaapi, renderD128)"]
+    VA -->|H.264 RTP Stream| Client
+    Audio["PipeWire Audio Monitor Sink"] -->|Opus Audio Stream| Client
+    Client -->|Mouse / Keyboard / Gamepad| Input["inputtino (/dev/uinput via udev rule)"]
+    Input --> Mutter
+```
+
+---
+
+## 3. Verified Codebase Seams in Apollo
+
+All paths below were verified directly in the cloned repository (`adc5c5a0`):
+
+| Area | File & Lines | Current State | Planned Linux Extension |
+| :--- | :--- | :--- | :--- |
+| **Core Virtual Display Seam** | `src/process.h:34,93-94,111`, `src/process.cpp:239-341,759-804`, `src/main.cpp:28,373`, `src/nvhttp.cpp:43,462` | Guarded for Windows `VDISPLAY` (`src/platform/windows/virtual_display.h`) | Introduce a thin platform-neutral virtual-display lifecycle interface (or Linux counterpart in `src/platform/linux/virtual_display.{h,cpp}`) wired to session start/stop & client-requested resolution/FPS |
+| **Shared Display Config** | `src/display_device.cpp:24-27,306-342,783-784` | Parses client mode config; Windows headers under `#ifdef _WIN32` | Reuse parsed width/height/FPS parameters to drive Mutter virtual stream negotiation |
+| **Linux Capture Registry** | `src/platform/linux/misc.cpp:921-1040` | Selects among `nvfbc`, `wlr`, `kms`, `x11` | Add optional `pipewire` / `mutter` capture source guarded by `SUNSHINE_BUILD_PIPEWIRE` (or similar CMake flag) |
+| **Linux Input** | `src/platform/linux/input/inputtino.cpp:24-120` | Delegates to `inputtino`; line `:114` has `// TODO: if has_uinput` | Keep `inputtino`; add clear runtime check/log for `/dev/uinput` accessibility + ship `udev` rule & docs |
+| **Build & Identity** | `CMakeLists.txt:13` (`PROJECT_FQDN "dev.lizardbyte.app.Sunshine"`), `cmake/dependencies/linux.cmake` (currently empty), `packaging/linux/sunshine.service.in` | Uses Sunshine FQDN and lacks PipeWire/D-Bus discovery | Keep `PROJECT_FQDN` (`ADR-006`). Add optional `libpipewire-0.3` + D-Bus (`sd-bus` vs `gio-2.0` finalized in `T-008`) CMake discovery guarded by `SUNSHINE_BUILD_PIPEWIRE` |
+
+---
+
+## 4. Integration Contract & Lifecycle (Added per Codex `F-1`–`F-4`)
+
+### 4.1 Apollo `platf::display_t` Contract & Session Coordinator (`F-1`)
+- `src/video.cpp:1148-1336` owns a `platf::display_t` instance, calls `capture(...)` in a loop, manages image allocation/reuse (`dummy_img`), and feeds frames to the encoder (`VAAPI` expects `/dev/dri/renderD128` DRM device setup per `src/platform/linux/vaapi.cpp:518-550`).
+- Because `node_id` from Mutter is **per-session** while `src/platform/linux/misc.cpp:921-981` registers capture sources globally, a lightweight **`mutter_session_coordinator`** (in `virtual_display.{h,cpp}`) owns the active Mutter D-Bus session and exposes the active `node_id` + geometry to the PipeWire `display_t` implementation (`pipewire_grab.cpp`).
+- On `display_t::capture(...)` reinit or stream stop, `pipewire_grab.cpp` disconnects from the PipeWire stream cleanly **before** the coordinator invokes `Session.Stop()` on Mutter.
+
+### 4.2 Three Separate Resolution Layers (`F-2`)
+Do **not** conflate these three steps:
+1. **Virtual monitor logical size (Mutter):** Created/initialized from client-requested `width × height` in `launch_session` (`src/nvhttp.cpp:416-462`) when `RecordVirtual` starts (verify exact Mutter 18 sizing behavior in `T-011`).
+2. **PipeWire stream format negotiation:** Negotiate `BGRx`/`BGRA`, `framerate=0/1` + `max-framerate`, and requested `width × height` (fall back cleanly with explicit log if exact size/modifier fails).
+3. **Apollo encoder output dimensions:** Match negotiated buffer dimensions (`vaapi` `h264_vaapi`), scaling or failing explicitly rather than silently cropping.
+
+### 4.3 Cursor Mode & Pointer Coordinate Mapping (`F-3`)
+- **MVP cursor mode:** **`embedded`** (`cursor-mode = 1` in Mutter `RecordVirtual`, so Mutter renders the cursor into the frame). This avoids duplicate/missing cursor bugs in MVP; `metadata` cursor mode is deferred post-MVP.
+- **Coordinate mapping:** Validate `inputtino` absolute pointer coordinates against the virtual monitor's actual logical geometry at both default (`1280×720`) and non-default resolutions (`T-013`).
+
+### 4.4 Ownership, Concurrency & Crash Cleanup (`F-4`)
+- **MVP concurrency:** **Single active virtual session** (explicitly log/reject a second simultaneous virtual-display creation request rather than silently colliding).
+- **Teardown order:** (1) Stop Apollo capture loop & disconnect PipeWire stream → (2) Call Mutter `Session.Stop()` → (3) Clear active `node_id` and geometry.
+- **Failure modes to test empirically (`T-011`, `T-012`):** Repeated disconnect/reconnect, second client attempt, Apollo `SIGKILL`/crash (verify whether Mutter cleans up on D-Bus peer disconnect), and Mutter/session restart.
+
+### 4.5 Planned New / Modified Files (Minimal Footprint)
+
+```text
+src/platform/linux/
+├── virtual_display.h        # (New) Linux virtual display coordinator interface
+├── virtual_display.cpp      # (New) Mutter ScreenCast D-Bus controller (CreateSession / RecordVirtual / Stop)
+├── pipewire_grab.cpp        # (New) platf::display_t subclass for PipeWire (VFR 0/1 + max-framerate, BGRx/BGRA, embedded cursor)
+├── misc.cpp                 # (Edit) Register pipewire/mutter source alongside existing backends
+└── input/inputtino.cpp      # (Edit, small) Improve /dev/uinput accessibility warning/capability check
+
+scripts/linux-headless/
+├── install-deps-ubuntu.sh   # (New) Provision build & runtime packages for Ubuntu 26.04 (24.04 marked untested until verified)
+├── 99-apollo-uinput.rules   # (New) udev rule for non-root /dev/uinput access
+└── setup-user-service.sh    # (New) Install systemd --user unit (apollo-headless.service) & verify linger/uinput/renderD128/Mutter
+```
+
+*(Exact filenames may be refined during implementation if Apollo's CMake target layout benefits from a cleaner split.)*
+
+---
+
+## 5. Key Technical Gotchas (Empirically Verified)
+
+1. **Variable Framerate (`framerate=0/1`):** Mutter `RecordVirtual` advertises `framerate=0/1` and `max-framerate=60/1`. Forcing a fixed `framerate=30/1` fails with `no more input formats`. The PipeWire backend **must** negotiate variable framerate.
+2. **DMA-BUF vs SHM Path:** Phase 0 showed Mutter offers both `DMA-BUF` (with modifiers) and `SHM` buffers (`BGRx`/`BGRA`). The backend should prefer DMA-BUF zero-copy to Intel VAAPI when format/modifier import succeeds, and fall back cleanly to SHM upload (`format=nv12,hwupload`) if needed.
+3. **Clean Teardown:** If Apollo exits abruptly or a stream stops, Mutter's `Session.Stop()` must be called (or rely on D-Bus disconnect cleanup) so no orphan virtual monitors remain.
+4. **Lock Screen & Pre-Login:** Behavior of `RecordVirtual` while GNOME screen is locked or at GDM login has **not yet been verified** (`T-011`). Keep `gnome-remote-desktop` (port `3389`) active on target PC #1 during testing.
+
+---
+
+## 6. Security, Permissions & Coexistence Policy
+
+- **Service runs as non-root user (`systemd --user`, e.g., `apollo-headless.service`).**
+- **No `CAP_SYS_ADMIN`** required for the Mutter/PipeWire backend.
+- **Device permissions to verify in `T-010`:**
+  - `/dev/uinput`: scoped access (`GROUP="input"` or `TAG+="uaccess"`, mode `0660`), never world-writable `0666`.
+  - `/dev/dri/renderD128`: verify non-root service user has `render` / seat ACL access for `h264_vaapi` (`src/platform/linux/vaapi.cpp:518-550`).
+- **Session startup & coexistence (`F-5`):** Verify that `apollo-headless.service` starts with usable GNOME D-Bus & PipeWire state (note: `Linger=yes` alone does not guarantee an active GNOME login session) and document coexistence with `gnome-remote-desktop` (RDP port `3389`).
+- Never commit TLS certs, pairing keys, passwords, or `.env` files to `AmajinXLab/Apollo`.

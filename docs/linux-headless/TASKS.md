@@ -1,0 +1,50 @@
+# Task Board — AmajinXLab/Apollo Linux Headless
+
+- **Branch:** `feat/linux-headless`
+- **Allowed Statuses:** `TODO` | `IN_PROGRESS` | `BLOCKED` | `DONE`
+- **Last Updated:** 2026-12-20
+
+> Every task traces to `FR-XXX`, `NFR-XXX`, `ADR-XXX`, or `REV-XXX`. Do not mark `DONE` without actual verification evidence.
+
+---
+
+## Milestone M0 — Discovery, Analysis & PoC
+
+| Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-001` | M0 | Audit target PC specs, GPU, display stack, and existing remote desktop | `FR-001`, `FR-004` | None | OS, kernel, GPU, DE, DRM, and `gnome-remote-desktop` recorded | Shell inspection (`os-release`, `lspci`, `drm`, `grdctl`) | `DONE` |
+| `T-002` | M0 | Run independent read-only Codex architecture analysis on `ClassicOldSong/Apollo` | `NFR-003` | `T-001` | Verified `file:line` seams, risks (`F-1`–`F-6`), and option comparison | `codex-analyze` exit 0 + manual line verification | `DONE` |
+| `T-003` | M0 | Phase 0 PoC: verify Mutter `RecordVirtual` + PipeWire frames on GNOME 50.1 | `FR-002`, `FR-003` | `T-001` | Virtual monitor spawned, continuous `BGRx` frames received, clean teardown | `poc_mutter_virtual.py` (10/10 frames, exit 0) | `DONE` |
+| `T-004` | M0 | Phase 0 PoC: verify Intel UHD 630 VAAPI encode + audio + session + `/dev/uinput` | `FR-004`, `FR-005`, `FR-006` | `T-001` | `h264_vaapi` result, PipeWire audio sink, `Linger=yes`, and `/dev/uinput` perms recorded | `ffmpeg` VAAPI test + `pactl` + `loginctl` + `ls -la` | `DONE` |
+
+## Milestone M1 — Fork, Repo Baseline & AIDF Docs
+
+| Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-005` | M1 | Fork `ClassicOldSong/Apollo` to `AmajinXLab/Apollo`, clone to `~/src/Apollo`, setup `upstream` & `feat/linux-headless` | `ADR-001`, `ADR-002`, `FR-001` | `T-002` | Repo exists on GitHub, remotes point to `AmajinXLab` & `ClassicOldSong`, clean branch created | `gh repo view` + `git remote -v` + `git branch -a` | `DONE` |
+| `T-006` | M1 | Create & refine AIDF documentation suite under `docs/linux-headless/` (PRD, Architecture, Tasks, ADR, Continuity) | `NFR-003`, `ADR-005` | `T-005` | Upstream `docs/` untouched; Codex findings `F-1`–`F-7` resolved; all statuses synced | `ls -la docs/linux-headless/` + Codex review + doc sync | `DONE` |
+| `T-007` | M1 | Resolve open PRD questions & approve Gates `G1`, `G3`, `G4` | `FR-001`–`FR-007` | `T-006` | `GNOME Wayland`, `H.264 VAAPI`, `ADR-006` keep FQDN confirmed; Gates `G1/G3/G4` approved | Explicit user sign-off + Codex review closed | `DONE` |
+
+## Milestone M2 — Build Baseline & System Provisioning
+
+| Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-008` | M2 | Audit Ubuntu 26.04 build/runtime deps (`libpipewire-0.3-dev`, `sd-bus` vs `gio-2.0`, submodules) & write `install-deps-ubuntu.sh` | `FR-001`, `FR-007` | `T-007` | Exact Ubuntu 26.04 package list verified; D-Bus lib chosen; script installs cleanly | Dry-run + real install & `cmake` configure | `TODO` |
+| `T-009` | M2 | Compile baseline Apollo (unmodified Linux backends) on Ubuntu 26.04 | `FR-001` | `T-008` | Clean CMake + Ninja build producing runnable Apollo binary | Build exit 0 + `./build/sunshine --version` | `TODO` |
+| `T-010` | M2 | Add `99-apollo-uinput.rules` & verify non-root `/dev/uinput` AND `/dev/dri/renderD128` access | `FR-005`, `NFR-002` | `T-007` | Non-root user can open `/dev/uinput` (scoped `GROUP="input"` or `uaccess`) & `/dev/dri/renderD128` | `udevadm` reload + non-root open check | `TODO` |
+
+## Milestone M3 — Mutter ScreenCast Virtual Display & PipeWire Backend
+
+| Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-011` | M3 | Verify `RecordVirtual` edge cases: non-default resolution sizing, `embedded` cursor, lock screen, `SIGKILL` crash cleanup, & `gnome-remote-desktop` coexistence | `FR-002`, `FR-003` | `T-009` | Empirical results recorded for sizing, cursor, lock screen, orphan cleanup on crash, & RDP port `3389` coexistence | Live PoC tests + logged output | `TODO` |
+| `T-012` | M3 | Implement `mutter_session_coordinator` (`virtual_display.{h,cpp}`) wired to `src/process.cpp` / `src/nvhttp.cpp` | `FR-002`, `ADR-003` | `T-009`, `T-011` | Single active session enforced; teardown order (PipeWire stop → `Session.Stop()` → clear `node_id`) verified across reconnect & second-client rejection | Build + repeated start/stop/reconnect/2nd-client tests | `TODO` |
+| `T-013` | M3 | Implement `pipewire_grab.cpp` (`platf::display_t` subclass) with VFR (`0/1` + `max-framerate`), `embedded` cursor, & Intel VAAPI H.264 encode | `FR-003`, `FR-004`, `NFR-001` | `T-012` | Continuous frames captured & encoded on `renderD128` (DMA-BUF or SHM fallback); negotiation failure logs clearly; CPU % measured at 720p60/1080p60 | Moonlight/Artemis test + format-fail test + CPU measurement | `TODO` |
+| `T-014a` | M3 | Improve `/dev/uinput` capability check/logging in `src/platform/linux/input/inputtino.cpp` & validate pointer mapping | `FR-005` | `T-010`, `T-013` | Keyboard/mouse/scroll work; absolute pointer coordinates match virtual monitor at default & non-default resolution | Interactive remote test | `TODO` |
+| `T-014b` | M3 | Validate headless PipeWire audio capture & default sink selection | `FR-006` | `T-013` | Audio streams cleanly from default sink `.monitor` (or virtual sink) to Moonlight/Artemis with no physical speakers | Audio playback test | `TODO` |
+
+## Milestone M4 — Reusable Fork Packaging & QA Release
+
+| Task ID | Milestone | Title / Scope | Source Ref | Dependencies | Acceptance Criteria | Verification | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-015` | M4 | Add `setup-user-service.sh` (`apollo-headless.service`), pre-login/post-login startup check, headless guide, QA report; push `feat/linux-headless` | `FR-007`, `NFR-004`, `NFR-005` | `T-014a`, `T-014b` | Another Ubuntu 26.04 GNOME PC can reproduce setup cleanly; service coexistence verified; Gate G6/G7 signed off | Clean-check walkthrough + `git status` + push | `TODO` |
