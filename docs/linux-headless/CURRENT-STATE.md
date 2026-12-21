@@ -2,7 +2,7 @@
 
 - **Last Updated:** 2026-12-21
 - **Repository:** `https://github.com/AmajinXLab/Apollo` (local: `/home/jalaludinamd/src/Apollo`)
-- **Active Branch:** `feat/linux-headless` (base: `adc5c5a0`)
+- **Active Branch:** `master` (merged from `feat/linux-headless`, upstream base: `adc5c5a0`)
 - **Upstream Remote:** `https://github.com/ClassicOldSong/Apollo.git`
 - **Active Phase:** **M4 Complete** (`T-001`–`T-015` all `DONE`; Artemis `A57` E2E, physical-monitor-unplugged, and lock-screen tests confirmed by user)
 - **Gates Passed:** **G0**, **G1**, **G3**, **G4**, **G5**, **G6**, **G7**
@@ -34,4 +34,4 @@
   4. `ADR-007`: Use `sd-bus` (`libsystemd-dev`) over `gio-2.0` for Mutter D-Bus integration.
   5. `ADR-008`: SHM (`MemFd`/`MemPtr`) is the supported MVP capture path; DMA-BUF zero-copy deferred post-MVP.
   6. Cursor mode: **`embedded`** (`cursor-mode = 1`); multi-client: **single active virtual session**; no silent fallback claim to `kms`/`x11` when Mutter D-Bus is unavailable.
-- **Next Step:** All queued revisions (`REV-001`–`REV-022`) are **Done**, committed, and pushed on `feat/linux-headless`. Optional future steps: router UDP `41641` port-forward / UPnP for mobile Tailscale direct connectivity, GitHub PR/merge/release tag, or `.deb` packaging for fast multi-PC installs.
+- **Next Step:** All queued revisions (`REV-001`–`REV-022`) are **Done**, and GitHub housekeeping is complete (`README.md` overview, PR merged into `master`, `feat/linux-headless` removed, repository description and topics updated). Optional future steps: `.deb` packaging, GitHub Release/tag when needed, router UDP `41641` port-forward / UPnP for mobile Tailscale direct connectivity, and reproducing setup on a second PC.

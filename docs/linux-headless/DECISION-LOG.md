@@ -83,7 +83,7 @@
 
 ## ADR-008 — SHM-First PipeWire Capture for MVP; DMA-BUF Import Deferred
 - **Date:** 2026-12-20
-- **Status:** `Accepted`
+- **Status:** `Superseded by REV-016 / REV-021` (DMA-BUF zero-copy default with automatic SHM fallback)
 - **Linked Ref:** `FR-003`, `FR-004`, `NFR-001`, `T-013a`
 - **Context:** `pipewire_grab.cpp` requests `SPA_DATA_MemFd | SPA_DATA_MemPtr` (SHM) buffers and copies them into a packed staging buffer for `va_ram_t` encoding. Live `T-013` probes passed on the target PC with low capture CPU usage (`2.9%` at `1600×900`, `3.8%` at `1920×1080`). The architecture originally described DMA-BUF as the preferred zero-copy path with SHM fallback, but no DMA-BUF import path was implemented. Importing Mutter DMA-BUF modifiers across DRM devices into VAAPI adds cross-device/compatibility risk that is not required to deliver the headless MVP.
 - **Options Considered:**

@@ -5,7 +5,7 @@ virtual/physical displays (**DMA-BUF zero-copy** with automatic SHM fallback) an
 **Intel VAAPI H.264 / HEVC VBR** encoding. This guide walks through a clean
 install on another PC.
 
-> Fork scope: `feat/linux-headless` in `AmajinXLab/Apollo`. Upstream `docs/` is
+> Fork scope: `master` in `AmajinXLab/Apollo` (upstream `ClassicOldSong/Apollo` tracked via `upstream` remote). Upstream `docs/` is
 > intentionally left untouched; all Linux-headless documentation lives in
 > `docs/linux-headless/`.
 
@@ -48,7 +48,6 @@ install on another PC.
 ```bash
 git clone https://github.com/AmajinXLab/Apollo.git
 cd Apollo
-git checkout feat/linux-headless
 git submodule update --init --recursive
 
 ./scripts/linux-headless/install-deps-ubuntu.sh
