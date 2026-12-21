@@ -15,6 +15,9 @@
 #include "src/platform/common.h"
 #include "src/utility.h"
 
+// std includes
+#include <cmath>
+
 using namespace std::literals;
 
 namespace platf::mouse {
@@ -27,7 +30,9 @@ namespace platf::mouse {
 
   void move_abs(input_raw_t *raw, const touch_port_t &touch_port, float x, float y) {
     if (raw->mouse) {
-      (*raw->mouse).move_abs(x, y, touch_port.width, touch_port.height);
+      const auto absolute_x = static_cast<int>(std::lround(x + touch_port.offset_x));
+      const auto absolute_y = static_cast<int>(std::lround(y + touch_port.offset_y));
+      (*raw->mouse).move_abs(absolute_x, absolute_y, touch_port.width, touch_port.height);
     }
   }
 

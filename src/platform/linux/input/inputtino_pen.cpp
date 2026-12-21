@@ -2,6 +2,9 @@
  * @file src/platform/linux/input/inputtino_pen.cpp
  * @brief Definitions for inputtino pen input handling.
  */
+// standard includes
+#include <algorithm>
+
 // lib includes
 #include <boost/locale.hpp>
 #include <inputtino/input.hpp>
@@ -63,7 +66,13 @@ namespace platf::pen {
 
       bool is_touching = pen.eventType == LI_TOUCH_EVENT_DOWN || pen.eventType == LI_TOUCH_EVENT_MOVE;
 
-      (*raw->pen).place_tool(tool, pen.x, pen.y, is_touching ? pen.pressureOrDistance : -1, is_touching ? -1 : pen.pressureOrDistance, tilt_x, tilt_y);
+      const float norm_x = touch_port.width > 0
+        ? std::clamp(pen.x + (static_cast<float>(touch_port.offset_x) / static_cast<float>(touch_port.width)), 0.0f, 1.0f)
+        : pen.x;
+      const float norm_y = touch_port.height > 0
+        ? std::clamp(pen.y + (static_cast<float>(touch_port.offset_y) / static_cast<float>(touch_port.height)), 0.0f, 1.0f)
+        : pen.y;
+      (*raw->pen).place_tool(tool, norm_x, norm_y, is_touching ? pen.pressureOrDistance : -1, is_touching ? -1 : pen.pressureOrDistance, tilt_x, tilt_y);
     }
   }
 }  // namespace platf::pen

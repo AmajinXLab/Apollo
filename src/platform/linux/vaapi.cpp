@@ -34,6 +34,9 @@ extern "C" {
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+  #include "virtual_display.h"
+#endif
 
 using namespace std::literals;
 
@@ -153,6 +156,19 @@ namespace va {
         VAEntrypointEncSlice,
         VAEntrypointEncPicture
       };
+      // Pass 1: prefer an entrypoint that supports bitrate-controlled RC (VBR/CBR).
+      // On Intel CoffeeLake (UHD 630) with intel-media-va-driver-non-free, H.264 EncSliceLP
+      // only supports CQP (unbounded IDR bursts), whereas EncSlice supports VBR/CBR.
+      for (auto ep_pref : ep_preferences) {
+        if (std::find(entrypoints.begin(), entrypoints.end(), ep_pref) != entrypoints.end()) {
+          VAConfigAttrib rc_attr = {VAConfigAttribRateControl};
+          if (vaGetConfigAttributes(va_display, profile, ep_pref, &rc_attr, 1) == VA_STATUS_SUCCESS &&
+              (rc_attr.value & (VA_RC_VBR | VA_RC_CBR))) {
+            return ep_pref;
+          }
+        }
+      }
+      // Pass 2: fall back to the first supported entrypoint (preserves CQP-only GPUs).
       for (auto ep_pref : ep_preferences) {
         if (std::find(entrypoints.begin(), entrypoints.end(), ep_pref) != entrypoints.end()) {
           return ep_pref;
@@ -237,6 +253,15 @@ namespace va {
         av_dict_set_int(options, "low_power", 1, 0);
       } else {
         BOOST_LOG(info) << "Using normal encoding mode"sv;
+        av_dict_set_int(options, "low_power", 0, 0);
+      }
+
+      VAConfigAttrib quality_attr = {VAConfigAttribEncQualityRange};
+      if (vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &quality_attr, 1) == VA_STATUS_SUCCESS &&
+          quality_attr.value != VA_ATTRIB_NOT_SUPPORTED &&
+          quality_attr.value > 1) {
+        ctx->compression_level = static_cast<int>(quality_attr.value);
+        BOOST_LOG(info) << "Using VAAPI speed-optimized quality level: "sv << quality_attr.value;
       }
 
       VAConfigAttrib rc_attr = {VAConfigAttribRateControl};
@@ -424,6 +449,15 @@ namespace va {
         auto rgb_opt = egl::import_source(display.get(), descriptor.sd);
 
         if (!rgb_opt) {
+          BOOST_LOG(warning) << "EGL DMA-BUF import failed (fourcc=0x"sv << std::hex << descriptor.sd.fourcc
+                             << ", modifier=0x"sv << descriptor.sd.modifier << std::dec << ')';
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+          if (platf::mutter_vdisplay::request_shm_fallback()) {
+            BOOST_LOG(warning) << "Requesting seamless SHM fallback reinit for active Mutter PipeWire session"sv;
+            // Keep the previously converted surface (or blank dummy) intact for one tick while capture reinits.
+            return 0;
+          }
+#endif
           return -1;
         }
 

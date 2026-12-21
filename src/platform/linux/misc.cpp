@@ -41,6 +41,9 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "vaapi.h"
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+  #include "virtual_display.h"
+#endif
 
 #include <linux/rtnetlink.h>
 
@@ -870,6 +873,9 @@ std::string get_local_ip_for_gateway() {
 #ifdef SUNSHINE_BUILD_WAYLAND
       WAYLAND,  ///< Wayland
 #endif
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+      MUTTER_PIPEWIRE,  ///< GNOME Mutter ScreenCast + PipeWire
+#endif
 #ifdef SUNSHINE_BUILD_DRM
       KMS,  ///< KMS
 #endif
@@ -918,7 +924,21 @@ std::string get_local_ip_for_gateway() {
   }
 #endif
 
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+  std::vector<std::string> mutter_pw_display_names();
+  std::shared_ptr<display_t> mutter_pw_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+
+  bool verify_mutter_pipewire() {
+    return window_system == window_system_e::WAYLAND && mutter_vdisplay::is_available();
+  }
+#endif
+
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    if (auto active = mutter_vdisplay::active_session()) {
+      return {active->display_name};
+    }
+#endif
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
@@ -928,6 +948,11 @@ std::string get_local_ip_for_gateway() {
 #ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       return wl_display_names();
+    }
+#endif
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    if (sources[source::MUTTER_PIPEWIRE]) {
+      return mutter_pw_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
@@ -953,6 +978,12 @@ std::string get_local_ip_for_gateway() {
   }
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    if (display_name.starts_with(mutter_vdisplay::display_name_prefix)) {
+      BOOST_LOG(info) << "Screencasting with Mutter PipeWire"sv;
+      return mutter_pw_display(hwdevice_type, display_name, config);
+    }
+#endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
@@ -963,6 +994,12 @@ std::string get_local_ip_for_gateway() {
     if (sources[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
       return wl_display(hwdevice_type, display_name, config);
+    }
+#endif
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    if (sources[source::MUTTER_PIPEWIRE]) {
+      BOOST_LOG(info) << "Screencasting with Mutter PipeWire"sv;
+      return mutter_pw_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
@@ -1016,6 +1053,13 @@ std::string get_local_ip_for_gateway() {
     if ((config::video.capture.empty() && sources.none()) || config::video.capture == "wlr") {
       if (verify_wl()) {
         sources[source::WAYLAND] = true;
+      }
+    }
+#endif
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    if ((config::video.capture.empty() && sources.none()) || config::video.capture == "pipewire" || config::video.capture == "mutter") {
+      if (verify_mutter_pipewire()) {
+        sources[source::MUTTER_PIPEWIRE] = true;
       }
     }
 #endif

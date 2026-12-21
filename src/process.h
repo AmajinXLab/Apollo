@@ -32,6 +32,8 @@
 
 #ifdef _WIN32
   #include "platform/windows/virtual_display.h"
+#elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+  #include "platform/linux/virtual_display.h"
 #endif
 
 #define VIRTUAL_DISPLAY_UUID "8902CB19-674A-403D-A587-41B092E900BA"
@@ -110,6 +112,9 @@ namespace proc {
     bool initial_hdr = false;
     bool virtual_display = false;
     bool allow_client_commands = false;
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    uint64_t mutter_session_id = 0;
+#endif
 
     proc_t(
       boost::process::v1::environment &&env,

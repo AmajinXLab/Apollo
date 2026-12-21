@@ -1,5 +1,29 @@
 # Apollo
 
+> [!IMPORTANT]
+> **AmajinXLab Fork — Linux Headless & Virtual Display (GNOME Wayland)**
+>
+> This fork extends `ClassicOldSong/Apollo` with native headless and virtual display streaming on **Ubuntu 26.04 LTS (GNOME Wayland)**, validated without a physical monitor attached and under the lock screen. Upstream `docs/` is left untouched; all fork documentation lives in [`docs/linux-headless/`](docs/linux-headless/).
+>
+> **Key additions**
+> - **Mutter ScreenCast backend** (`src/platform/linux/virtual_display.{h,cpp}`, `pipewire_grab.cpp`): `RecordVirtual` for Virtual Display / headless mode (auto-fallback when no physical monitor is attached) and `RecordMonitor` for physical Desktop mode.
+> - **PipeWire DMA-BUF zero-copy capture** with automatic runtime renegotiation and SHM (`MemFd`/`MemPtr`) fallback.
+> - **Intel VAAPI H.264 / HEVC VBR** encoding (`VAConfigAttribEncQualityRange` speed-optimized preset, `low_power = 0`, `intel-media-va-driver-non-free` auto-detection).
+> - **Input & audio**: `inputtino` mouse/touch/pen offset & HiDPI physical/logical coordinate alignment; PipeWire/PulseAudio virtual sink capture (`sink-sunshine-*`).
+> - **Non-root `systemd --user` packaging**: [`scripts/linux-headless/`](scripts/linux-headless/) (`install-deps-ubuntu.sh`, `setup-device-permissions.sh`, `setup-user-service.sh` → `apollo-headless.service`).
+>
+> **Verified results (Ubuntu 26.04.1 LTS, Intel i3-8100T / UHD 630, GNOME 50.1)**
+> - Live Artemis stream: **`1920x1080 @ 100.14 FPS` (HEVC)**, **`5.3 / 6.8 / 5.7 ms`** host processing latency (min/max/avg), **`0.00%`** dropped frames, physical monitor unplugged & lock screen verified. See [`docs/linux-headless/QA-REPORT.md`](docs/linux-headless/QA-REPORT.md).
+>
+> **Quick start**
+> ```bash
+> git clone https://github.com/AmajinXLab/Apollo.git
+> cd Apollo
+> ```
+> Then follow [`docs/linux-headless/HEADLESS-GUIDE.md`](docs/linux-headless/HEADLESS-GUIDE.md).
+
+---
+
 Apollo is a self-hosted desktop stream host for [Artemis(Moonlight Noir)](https://github.com/ClassicOldSong/moonlight-android). Offering low latency, native client resolution, cloud gaming server capabilities with support for AMD, Intel, and Nvidia GPUs for hardware encoding. Software encoding is also available. A web UI is provided to allow configuration and client pairing from your favorite web browser. Pair from the local server or any mobile device.
 
 Major features:

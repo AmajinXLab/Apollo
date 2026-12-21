@@ -19,6 +19,16 @@ using namespace std::literals;
 
 namespace platf {
 
+  bool has_uinput_access();
+
+  inline void log_uinput_device_failure(const char *device_name, const std::string &error_message) {
+    BOOST_LOG(warning) << "Unable to create virtual "sv << device_name << ": "sv << error_message;
+    if (!has_uinput_access()) {
+      BOOST_LOG(warning) << "Cannot write to /dev/uinput. Install scripts/linux-headless/60-apollo-uinput.rules "
+                            "and ensure the user has /dev/uinput access (input group or active ACL)."sv;
+    }
+  }
+
   using joypads_t = std::variant<inputtino::XboxOneJoypad, inputtino::SwitchJoypad, inputtino::PS5Joypad>;
 
   struct joypad_state {
@@ -43,10 +53,10 @@ namespace platf {
         })),
         gamepads(MAX_GAMEPADS) {
       if (!mouse) {
-        BOOST_LOG(warning) << "Unable to create virtual mouse: " << mouse.getErrorMessage();
+        log_uinput_device_failure("mouse", mouse.getErrorMessage());
       }
       if (!keyboard) {
-        BOOST_LOG(warning) << "Unable to create virtual keyboard: " << keyboard.getErrorMessage();
+        log_uinput_device_failure("keyboard", keyboard.getErrorMessage());
       }
     }
 
@@ -79,10 +89,10 @@ namespace platf {
         })) {
       global = (input_raw_t *) input.get();
       if (!touch) {
-        BOOST_LOG(warning) << "Unable to create virtual touch screen: " << touch.getErrorMessage();
+        log_uinput_device_failure("touch screen", touch.getErrorMessage());
       }
       if (!pen) {
-        BOOST_LOG(warning) << "Unable to create virtual pen tablet: " << pen.getErrorMessage();
+        log_uinput_device_failure("pen tablet", pen.getErrorMessage());
       }
     }
 

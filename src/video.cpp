@@ -36,6 +36,8 @@ extern "C" {
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
+#elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+  #include "platform/linux/virtual_display.h"
 #endif
 
 using namespace std::literals;
@@ -325,8 +327,9 @@ namespace video {
     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
 
     ~avcodec_encode_session_t() {
-      // Flush any remaining frames in the encoder
-      if (avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+      // Flushing an encoder that never received a frame crashes FFmpeg 7.1
+      // (hw_base_encode_send_frame dereferences a null pic_end on EOS).
+      if (frame_sent && avcodec_ctx && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
         packet_raw_avcodec pkt;
         while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
       }
@@ -345,6 +348,8 @@ namespace video {
       vps = std::move(other.vps);
 
       inject = other.inject;
+      frame_sent = other.frame_sent;
+      other.frame_sent = false;
 
       return *this;
     }
@@ -386,7 +391,9 @@ namespace video {
     cbs::nal_t vps;
 
     // inject sps/vps data into idr pictures
-    int inject;
+    int inject {};
+
+    bool frame_sent { false };
   };
 
   class nvenc_encode_session_t: public encode_session_t {
@@ -1428,6 +1435,7 @@ namespace video {
 
       return -1;
     }
+    session.frame_sent = true;
 
     while (ret >= 0) {
       auto packet = std::make_unique<packet_raw_avcodec>();
@@ -1960,7 +1968,16 @@ namespace video {
       // allocation which can be freed immediately after convert(), so we do this
       // in a separate scope.
       auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
+      if (!dummy_img) {
+        BOOST_LOG(error) << "Could not allocate dummy image"sv;
+        return;
+      }
+      if (disp->dummy_img(dummy_img.get())) {
+        BOOST_LOG(error) << "Could not prepare dummy image"sv;
+        return;
+      }
+      if (session->convert(*dummy_img)) {
+        BOOST_LOG(error) << "Could not convert dummy image"sv;
         return;
       }
     }
@@ -1985,6 +2002,14 @@ namespace video {
 
     std::chrono::steady_clock::time_point encode_frame_timestamp;
     bool missing_frame_timestamp_warning_logged = false;
+    auto telem_window_start = std::chrono::steady_clock::now();
+    uint64_t telem_encoded = 0;
+    uint64_t telem_early_drops = 0;
+    uint64_t telem_idr_reqs = 0;
+    double telem_convert_ms_sum = 0.0;
+    double telem_convert_ms_max = 0.0;
+    double telem_encode_ms_sum = 0.0;
+    double telem_encode_ms_max = 0.0;
 
     while (true) {
       // Break out of the encoding loop if any of the following are true:
@@ -2012,6 +2037,7 @@ namespace video {
       }
 
       if (requested_idr_frame) {
+        ++telem_idr_reqs;
         session->request_idr_frame();
       }
 
@@ -2034,13 +2060,18 @@ namespace video {
 
           // If new frame comes in way too fast, just drop
           if (time_diff < -frame_variation_threshold) {
+            ++telem_early_drops;
             continue;
           }
 
+          const auto convert_t0 = std::chrono::steady_clock::now();
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             break;
           }
+          const double convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_t0).count();
+          telem_convert_ms_sum += convert_ms;
+          telem_convert_ms_max = std::max(telem_convert_ms_max, convert_ms);
 
           if (time_diff < frame_variation_threshold) {
             *frame_timestamp = encode_frame_timestamp;
@@ -2054,9 +2085,35 @@ namespace video {
         }
       }
 
+      const auto encode_t0 = std::chrono::steady_clock::now();
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         break;
+      }
+      const double encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count();
+      telem_encode_ms_sum += encode_ms;
+      telem_encode_ms_max = std::max(telem_encode_ms_max, encode_ms);
+      ++telem_encoded;
+
+      const auto telem_now = std::chrono::steady_clock::now();
+      const double telem_elapsed_s = std::chrono::duration<double>(telem_now - telem_window_start).count();
+      if (telem_elapsed_s >= 5.0) {
+        const double enc_fps = telem_encoded / telem_elapsed_s;
+        const double conv_avg = telem_encoded ? (telem_convert_ms_sum / telem_encoded) : 0.0;
+        const double enc_avg = telem_encoded ? (telem_encode_ms_sum / telem_encoded) : 0.0;
+        BOOST_LOG(debug) << "Encode pacing ("sv << telem_elapsed_s << "s): fps="sv << enc_fps
+                         << " early_ts_drops="sv << telem_early_drops
+                         << " idr_reqs="sv << telem_idr_reqs
+                         << " convert_ms(avg/max)="sv << conv_avg << '/' << telem_convert_ms_max
+                         << " encode_ms(avg/max)="sv << enc_avg << '/' << telem_encode_ms_max;
+        telem_window_start = telem_now;
+        telem_encoded = 0;
+        telem_early_drops = 0;
+        telem_idr_reqs = 0;
+        telem_convert_ms_sum = 0.0;
+        telem_convert_ms_max = 0.0;
+        telem_encode_ms_sum = 0.0;
+        telem_encode_ms_max = 0.0;
       }
 
       session->request_normal_frame();
@@ -2534,7 +2591,14 @@ namespace video {
   }
 
   bool validate_encoder(encoder_t &encoder, bool expect_failure) {
-    const auto output_name {display_device::map_output_name(config::video.output_name)};
+    auto output_name {display_device::map_output_name(config::video.output_name)};
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    // Use probe-only Mutter PipeWire display so session startup does not open/close
+    // the live virtual/physical PipeWire stream multiple times (REV-020).
+    if (output_name.starts_with(platf::mutter_vdisplay::display_name_prefix)) {
+      output_name = "mutter-pw:probe";
+    }
+#endif
     std::shared_ptr<platf::display_t> disp;
 
     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';
