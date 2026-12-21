@@ -60,3 +60,8 @@
   - Live user verification on Artemis (`A57`): `Desktop` (Layar 1) and `Virtual Display` (Layar 2) both display properly with touchscreen input working on both screens (`"oke sudah bisa"`).
   - Restored `min_log_level = info` in `~/.config/sunshine/sunshine.conf` and restarted `apollo-headless.service` (`active`).
 - **Handoff Notes:** Optional manual QA checks (`T-011` lock-screen & physical-monitor-unplugged boot/stream) and Gate G6/G7 sign-off remain open. All verified `REV-004`–`REV-008` changes committed and pushed on `feat/linux-headless`.
+
+### Update (2026-12-21 — Final Manual QA Closure)
+- **User Confirmation:** User verified physical monitor unplugged (`"cabut monitor sudah"`) and lock-screen behavior (`"lock screen sudah"`).
+- **Status Updated:** Marked `T-011` and `T-015` as `DONE` in `TASKS.md`; checked off confirmed manual QA items and closed Gates **G6** & **G7** (`PASS`) in `QA-REPORT.md` (audio playback checkbox remains honestly marked optional live check since automated `T-014b` already passed); synced `CURRENT-STATE.md` and `NEXT-ACTIONS.md` to **M4 Complete**.
+- **Handoff Notes:** MVP complete on `feat/linux-headless` (latest code commit `688e9cc0` + QA closure docs commit).

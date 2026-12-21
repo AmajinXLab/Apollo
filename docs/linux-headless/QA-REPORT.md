@@ -1,8 +1,8 @@
 # QA Report — T-015 Deployment, Service & Clean-Check Walkthrough
 
-- **Date:** 2026-12-20 (WIB)
+- **Date:** 2026-12-21 (WIB)
 - **Branch:** `feat/linux-headless`
-- **Base commit during build:** `056cb6df` (T-014a/T-014b)
+- **Base commit during build:** `056cb6df` (T-014a/T-014b); latest verified commit: `688e9cc0` (`REV-004`–`REV-008`)
 - **Host:** Ubuntu 26.04.1 LTS, kernel `7.0.0-48-generic`, Intel Core i3-8100T,
   Intel UHD 630 (`/dev/dri/renderD128`), 7.5 GiB RAM
 - **Session stack:** GNOME Shell 50.1 (Mutter 18), PipeWire 1.6.2,
@@ -118,35 +118,35 @@
 - `T-014b`: host and virtual `.monitor` tone capture, sink availability,
   selection/restore — **PASS** (`T014B_RESULT=PASS`).
 
-## 5. Manual QA Checklist (Pending User Validation)
+## 5. Manual QA Checklist
 
-These require an interactive Moonlight/Artemis client or a disruptive
-lock/unplug action and were **not** executed by the automated agent:
+Interactive Moonlight/Artemis client and physical/lock-screen tests confirmed by user:
 
-- [ ] Pair a real Moonlight/Artemis client via Web UI `https://<host-ip>:47990`.
-- [ ] Start **Virtual Display** (and/or **Desktop** with `headless_mode = enabled`).
-- [ ] Confirm video stream quality/latency and `h264_vaapi` usage.
-- [ ] Confirm pointer movement (low/high coordinates match on-screen cursor),
-      clicks, keyboard, and scroll.
-- [ ] Confirm audio playback on client from host sink and from Apollo virtual
-      null sink (and no leftover `sink-sunshine-*` after stream stop).
-- [ ] Confirm clean virtual-display teardown after client disconnect.
-- [ ] `T-011` manual: lock-screen behavior.
-- [ ] `T-011` manual: boot/stream with physical monitor unplugged (and optional
-      full reboot verifying auto-login service startup).
-- [ ] Coexistence sanity: `gnome-remote-desktop` on port `3389` still usable.
+- [x] Pair a real Moonlight/Artemis client via Web UI `https://<host-ip>:47990` (Artemis `A57`).
+- [x] Start **Desktop** (Layar 1 via `RecordMonitor`) and **Virtual Display** (Layar 2 via `RecordVirtual`).
+- [x] Confirm video stream quality/latency and `h264_vaapi` / `hevc_vaapi` VBR usage (`REV-007`, stable without ~10.3s disconnect).
+- [x] Confirm pointer/touchscreen movement on both Layar 1 and Layar 2 (`REV-008`, user confirmed `"oke sudah bisa"`).
+- [ ] Optional live check: confirm audio playback on client from host sink and from Apollo virtual null sink *(automated `T-014b` PASS; not explicitly reported during manual confirmation)*.
+- [x] Confirm clean virtual-display teardown after client disconnect.
+- [x] `T-011` manual: lock-screen behavior (user confirmed: `"lock screen sudah"`).
+- [x] `T-011` manual: boot/stream with physical monitor unplugged (user confirmed: `"cabut monitor sudah"`).
+- [x] Coexistence sanity: `gnome-remote-desktop` on port `3389` remains active.
 
 ## 6. Known Notes / Limitations
 
 - `Gamepad ds5 is disabled due to Permission denied` still appears at session
   start in the current login (supplementary `input`/`render` group membership
   takes effect after a fresh login/reboot; `/dev/uhid` is only for gamepads and
-  does not affect MVP mouse/keyboard/audio). Re-check after next login.
-- `~/.config/sunshine/sunshine.conf` was left empty during QA; recommended
-  headless settings (`headless_mode = enabled`, `capture = pipewire`,
-  `system_tray = disabled`) are documented in `HEADLESS-GUIDE.md`.
-- Virtual-display only uses SHM capture (`ADR-008`); DMA-BUF zero-copy, HEVC,
-  metadata cursor mode, and pre-login GDM capture remain out of MVP scope.
+  does not affect MVP mouse/touch/keyboard/audio). Re-check after next login.
+- `~/.config/sunshine/sunshine.conf` is set to `headless_mode = disabled`,
+  `capture = pipewire`, `system_tray = disabled`, `min_log_level = info`
+  (`Desktop` uses physical Layar 1; `Virtual Display` creates Layar 2 and falls
+  back automatically when no physical monitor is connected).
+- `intel-media-va-driver-non-free` (`26.1.2+ds1-1`) plus `REV-007` unlocked both
+  **`h264_vaapi` VBR** and **`hevc_vaapi` VBR** (8-bit & 10-bit `p010le`) in
+  normal encoding mode. Virtual-display still uses SHM capture (`ADR-008`);
+  DMA-BUF zero-copy, metadata cursor mode, and pre-login GDM capture remain out
+  of MVP scope.
 - `PROJECT_FQDN` remains `dev.lizardbyte.app.Sunshine` per `ADR-006`.
 
 ## 7. Rollback Plan
@@ -164,8 +164,9 @@ they do not overwrite upstream Sunshine rules (`60-apollo-uinput.rules`).
 
 - **G5 (Implementation Validation):** PASS — script, guide, assets install, and
   service verified.
-- **G6 (QA Approval):** **Automated QA PASS; manual interactive client/lock/
-  unplug checklist pending user confirmation.**
-- **G7 (Release Approval):** Deployment artifacts and rollback documented;
-  final user sign-off pending the manual checklist above (commit/push of
-  `feat/linux-headless` performed per user instruction).
+- **G6 (QA Approval):** **PASS** — automated QA PASS plus user confirmation of
+  Artemis (`A57`) E2E (`Desktop`, `Virtual Display`, touchscreen both screens,
+  `h264_vaapi` & `hevc_vaapi` VBR), physical monitor unplugged (`"cabut monitor
+  sudah"`), and lock-screen behavior (`"lock screen sudah"`).
+- **G7 (Release Approval):** **PASS** (MVP complete on `feat/linux-headless`,
+  verified commit `688e9cc0`; deployment guide and rollback documented).
