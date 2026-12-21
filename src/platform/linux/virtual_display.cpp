@@ -402,6 +402,7 @@ namespace platf::mutter_vdisplay {
           .session_path = std::move(session_path),
           .stream_path = std::move(stream_path),
         };
+        shm_fallback_requested_ = false;
         active_ = true;
 
         if (kind == session_kind_e::physical_monitor) {
@@ -449,6 +450,7 @@ namespace platf::mutter_vdisplay {
           BOOST_LOG(info) << "Mutter virtual display destroyed: "sv << info_.display_name;
         }
         info_ = {};
+        shm_fallback_requested_ = false;
         active_ = false;
         return true;
       }
@@ -485,11 +487,26 @@ namespace platf::mutter_vdisplay {
         }
       }
 
+      bool request_shm_fallback() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!active_) {
+          return false;
+        }
+        shm_fallback_requested_ = true;
+        return true;
+      }
+
+      bool is_shm_fallback_requested() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return active_ && shm_fallback_requested_;
+      }
+
     private:
       mutable std::mutex mutex_;
       sd_bus *bus_ = nullptr;
       session_info_t info_;
       bool active_ = false;
+      bool shm_fallback_requested_ = false;
       uint64_t next_session_id_ = 1;
       uint64_t next_cb_token_ = 1;
       uint64_t pre_stop_token_ = 0;
@@ -716,6 +733,9 @@ namespace platf::mutter_vdisplay {
     std::string matched_connector;
     uint32_t matched_w = 0;
     uint32_t matched_h = 0;
+    int matched_logical_w = 0;
+    int matched_logical_h = 0;
+    double matched_scale = 1.0;
     int min_x = std::numeric_limits<int>::max();
     int min_y = std::numeric_limits<int>::max();
     int max_x = std::numeric_limits<int>::min();
@@ -737,15 +757,24 @@ namespace platf::mutter_vdisplay {
       if (r < 0) {
         break;
       }
+      const double effective_scale = scale > 0.0 ? scale : 1.0;
+
+      struct connector_dims_t {
+        int phys_w = 0;
+        int phys_h = 0;
+        int log_w = 0;
+        int log_h = 0;
+      };
 
       bool group_has_virtual = false;
       std::string group_virtual_connector;
+      connector_dims_t group_virtual_dims {};
       std::string group_physical_connector;
+      connector_dims_t group_physical_dims {};
       bool group_has_named = false;
-      int group_width = 0;
-      int group_height = 0;
-      int group_phys_w = 0;
-      int group_phys_h = 0;
+      connector_dims_t group_named_dims {};
+      connector_dims_t group_logical_dims {};
+      bool has_group_logical = false;
 
       r = sd_bus_message_enter_container(reply, 'a', "(ssss)");
       if (r < 0) {
@@ -761,30 +790,42 @@ namespace platf::mutter_vdisplay {
           break;
         }
         const std::string_view connector_view = connector ? connector : "";
-        if (connector_view.starts_with(kVirtualConnectorPrefix)) {
-          group_has_virtual = true;
-          if (group_virtual_connector.empty()) {
-            group_virtual_connector = std::string(connector_view);
-          }
-        } else if (!connector_view.empty() && group_physical_connector.empty()) {
-          group_physical_connector = std::string(connector_view);
-        }
-        if (!target_connector.empty() && connector_view == target_connector) {
-          group_has_named = true;
-        }
+        connector_dims_t c_dims {};
+        bool has_c_mode = false;
         if (auto mode_it = current_modes.find(std::string(connector_view)); mode_it != current_modes.end()) {
           int mode_width = mode_it->second.first;
           int mode_height = mode_it->second.second;
           if ((transform & 1u) != 0u) {
             std::swap(mode_width, mode_height);
           }
-          group_phys_w = std::max(group_phys_w, mode_width);
-          group_phys_h = std::max(group_phys_h, mode_height);
-          const double effective_scale = scale > 0.0 ? scale : 1.0;
-          const int logical_width = static_cast<int>(std::lround(mode_width / effective_scale));
-          const int logical_height = static_cast<int>(std::lround(mode_height / effective_scale));
-          group_width = std::max(group_width, logical_width);
-          group_height = std::max(group_height, logical_height);
+          c_dims.phys_w = mode_width;
+          c_dims.phys_h = mode_height;
+          c_dims.log_w = std::max(1, static_cast<int>(std::lround(mode_width / effective_scale)));
+          c_dims.log_h = std::max(1, static_cast<int>(std::lround(mode_height / effective_scale)));
+          has_c_mode = true;
+          // In Mutter mirrored groups, monitors share one logical extent; keep the first valid
+          // connector's logical size rather than taking per-axis max across mixed modes.
+          if (!has_group_logical) {
+            group_logical_dims = c_dims;
+            has_group_logical = true;
+          }
+        }
+
+        if (connector_view.starts_with(kVirtualConnectorPrefix)) {
+          group_has_virtual = true;
+          if (group_virtual_connector.empty()) {
+            group_virtual_connector = std::string(connector_view);
+            group_virtual_dims = c_dims;
+          }
+        } else if (!connector_view.empty() && group_physical_connector.empty()) {
+          group_physical_connector = std::string(connector_view);
+          group_physical_dims = c_dims;
+        }
+        if (!target_connector.empty() && connector_view == target_connector) {
+          group_has_named = true;
+          if (has_c_mode || group_named_dims.phys_w == 0) {
+            group_named_dims = c_dims;
+          }
         }
         if (sd_bus_message_exit_container(reply) < 0) {
           r = -EINVAL;
@@ -801,9 +842,11 @@ namespace platf::mutter_vdisplay {
         break;
       }
 
-      if (group_has_virtual && virtual_width > 0 && virtual_height > 0) {
-        group_width = static_cast<int>(virtual_width);
-        group_height = static_cast<int>(virtual_height);
+      int group_width = group_logical_dims.log_w;
+      int group_height = group_logical_dims.log_h;
+      if (group_has_virtual && !has_group_logical && virtual_width > 0 && virtual_height > 0) {
+        group_width = std::max(1, static_cast<int>(std::lround(virtual_width / effective_scale)));
+        group_height = std::max(1, static_cast<int>(std::lround(virtual_height / effective_scale)));
       }
 
       if (mode == display_query_mode_e::virtual_meta && group_has_virtual) {
@@ -811,15 +854,21 @@ namespace platf::mutter_vdisplay {
         target_x = x;
         target_y = y;
         matched_connector = group_virtual_connector;
-        matched_w = virtual_width;
-        matched_h = virtual_height;
+        matched_w = group_virtual_dims.phys_w > 0 ? static_cast<uint32_t>(group_virtual_dims.phys_w) : virtual_width;
+        matched_h = group_virtual_dims.phys_h > 0 ? static_cast<uint32_t>(group_virtual_dims.phys_h) : virtual_height;
+        matched_logical_w = group_virtual_dims.log_w > 0 ? group_virtual_dims.log_w : group_width;
+        matched_logical_h = group_virtual_dims.log_h > 0 ? group_virtual_dims.log_h : group_height;
+        matched_scale = effective_scale;
       } else if (mode == display_query_mode_e::named_connector && group_has_named) {
         found_target = true;
         target_x = x;
         target_y = y;
         matched_connector = target_connector;
-        matched_w = static_cast<uint32_t>(std::max(group_phys_w, group_width));
-        matched_h = static_cast<uint32_t>(std::max(group_phys_h, group_height));
+        matched_w = static_cast<uint32_t>(group_named_dims.phys_w);
+        matched_h = static_cast<uint32_t>(group_named_dims.phys_h);
+        matched_logical_w = group_named_dims.log_w > 0 ? group_named_dims.log_w : group_width;
+        matched_logical_h = group_named_dims.log_h > 0 ? group_named_dims.log_h : group_height;
+        matched_scale = effective_scale;
       } else if (mode == display_query_mode_e::primary_physical && !group_physical_connector.empty()) {
         const bool is_primary = primary != 0;
         if (!found_target || (is_primary && !found_primary)) {
@@ -828,8 +877,11 @@ namespace platf::mutter_vdisplay {
           target_x = x;
           target_y = y;
           matched_connector = group_physical_connector;
-          matched_w = static_cast<uint32_t>(std::max(group_phys_w, group_width));
-          matched_h = static_cast<uint32_t>(std::max(group_phys_h, group_height));
+          matched_w = static_cast<uint32_t>(group_physical_dims.phys_w);
+          matched_h = static_cast<uint32_t>(group_physical_dims.phys_h);
+          matched_logical_w = group_physical_dims.log_w > 0 ? group_physical_dims.log_w : group_width;
+          matched_logical_h = group_physical_dims.log_h > 0 ? group_physical_dims.log_h : group_height;
+          matched_scale = effective_scale;
         }
       }
 
@@ -850,6 +902,9 @@ namespace platf::mutter_vdisplay {
     BOOST_LOG(debug) << "DisplayConfig logical layout found="sv << found_target
                      << " connector="sv << matched_connector
                      << " target="sv << target_x << ',' << target_y
+                     << " phys="sv << matched_w << 'x' << matched_h
+                     << " log="sv << matched_logical_w << 'x' << matched_logical_h
+                     << " scale="sv << matched_scale
                      << " extents="sv << min_x << ',' << min_y << '-' << max_x << ',' << max_y;
 
     if (!found_target || min_x >= max_x || min_y >= max_y) {
@@ -861,6 +916,9 @@ namespace platf::mutter_vdisplay {
       .offset_y = target_y - min_y,
       .env_width = max_x - min_x,
       .env_height = max_y - min_y,
+      .logical_width = matched_logical_w,
+      .logical_height = matched_logical_h,
+      .scale = matched_scale,
     };
     return display_query_result_t {
       .connector = std::move(matched_connector),
@@ -931,5 +989,13 @@ namespace platf::mutter_vdisplay {
 
   void clear_pre_stop_callback(uint64_t token) {
     coordinator().clear_pre_stop_callback(token);
+  }
+
+  bool request_shm_fallback() {
+    return coordinator().request_shm_fallback();
+  }
+
+  bool is_shm_fallback_requested() {
+    return coordinator().is_shm_fallback_requested();
   }
 }  // namespace platf::mutter_vdisplay

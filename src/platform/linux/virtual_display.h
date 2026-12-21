@@ -36,6 +36,9 @@ namespace platf::mutter_vdisplay {
     int offset_y = 0;
     int env_width = 0;
     int env_height = 0;
+    int logical_width = 0;
+    int logical_height = 0;
+    double scale = 1.0;
   };
 
   struct physical_monitor_info_t {
@@ -101,4 +104,15 @@ namespace platf::mutter_vdisplay {
    * @brief Clear the pre-stop callback only if the provided token matches the current registration.
    */
   void clear_pre_stop_callback(uint64_t token);
+
+  /**
+   * @brief Flag the active Mutter session to fall back from DMA-BUF to SHM on reinit.
+   * @return true if an active session was flagged, false if no session is active.
+   */
+  bool request_shm_fallback();
+
+  /**
+   * @brief Return true if the active Mutter session has been flagged for SHM fallback.
+   */
+  bool is_shm_fallback_requested();
 }  // namespace platf::mutter_vdisplay

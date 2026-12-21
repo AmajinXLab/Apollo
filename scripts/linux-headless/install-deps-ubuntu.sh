@@ -55,8 +55,13 @@ PACKAGES=(
 # Install non-free Intel VAAPI driver on Intel GPUs (vendor 0x8086) so H.264/HEVC
 # EncSlice supports VBR/CBR bitrate control instead of CQP-only low-power mode.
 if grep -qis '^0x8086$' /sys/class/drm/renderD*/device/vendor 2>/dev/null; then
-  echo "Detected Intel GPU (0x8086): adding intel-media-va-driver-non-free"
-  PACKAGES+=(intel-media-va-driver-non-free)
+  if apt-cache show intel-media-va-driver-non-free >/dev/null 2>&1; then
+    echo "Detected Intel GPU (0x8086): adding intel-media-va-driver-non-free"
+    PACKAGES+=(intel-media-va-driver-non-free)
+  else
+    echo "WARNING: Detected Intel GPU (0x8086), but 'intel-media-va-driver-non-free' is not available in current apt repos." >&2
+    echo "         Enable 'universe'/'multiverse' (or run 'sudo apt-get update') so H.264/HEVC VAAPI VBR works properly." >&2
+  fi
 fi
 
 if ! command -v npm >/dev/null 2>&1; then

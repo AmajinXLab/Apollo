@@ -17,6 +17,7 @@ ASSETS_DIR=""
 DRY_RUN=0
 START_NOW=0
 UNINSTALL=0
+NO_LINGER=0
 
 usage() {
   cat <<EOF
@@ -32,6 +33,7 @@ Options:
   --assets-dir <dir>   Override the Apollo assets directory
                        (default: <prefix>/assets)
   --start              Restart ${SERVICE_NAME} after installing/enabling it
+  --no-linger          Do not automatically call 'loginctl enable-linger'
   --uninstall          Stop, disable, and remove ${SERVICE_NAME}
   --dry-run            Show what would be done without changing files/units
   -h, --help           Show this help
@@ -69,6 +71,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --start)
       START_NOW=1
+      shift
+      ;;
+    --no-linger)
+      NO_LINGER=1
       shift
       ;;
     --uninstall)
@@ -171,13 +177,17 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "[dry-run] Would write [Unit] ${SERVICE_NAME}:"
   echo "[dry-run]   WantedBy=gnome-session.target, PartOf=gnome-session.target"
   echo "[dry-run]   After=gnome-session.target graphical-session.target pipewire.service pipewire-pulse.service"
-  echo "[dry-run]   ExecStartPre waits up to 30s for org.gnome.Mutter.ScreenCast"
+  echo "[dry-run]   ExecStartPre uses busctl --user status (up to 30s) for org.gnome.Mutter.ScreenCast"
+  echo "[dry-run]   NoNewPrivileges=yes, quoted ExecStart=\"${BINARY}\""
   echo "[dry-run] Would run: systemctl --user daemon-reload"
   echo "[dry-run] Would run: systemctl --user enable ${SERVICE_NAME}"
   if [[ "$START_NOW" -eq 1 ]]; then
     echo "[dry-run] Would run: systemctl --user restart ${SERVICE_NAME}"
   fi
-  echo "[dry-run] Would verify: loginctl Linger, /dev/uinput, /dev/dri/renderD128, Mutter ScreenCast D-Bus, PipeWire user services"
+  if [[ "$NO_LINGER" -eq 1 ]]; then
+    echo "[dry-run] Linger auto-enable disabled (--no-linger)."
+  fi
+  echo "[dry-run] Would verify: loginctl Linger, /dev/uinput, /dev/dri/renderD*, Mutter ScreenCast D-Bus, PipeWire user services"
   exit 0
 fi
 
@@ -194,9 +204,10 @@ PartOf=gnome-session.target
 
 [Service]
 Type=simple
+NoNewPrivileges=yes
 # Wait briefly for GNOME Shell to own the Mutter ScreenCast D-Bus service.
-ExecStartPre=/usr/bin/timeout 30s /bin/sh -c 'until /usr/bin/busctl --user list 2>/dev/null | grep -q org.gnome.Mutter.ScreenCast; do sleep 1; done'
-ExecStart=${BINARY}
+ExecStartPre=/usr/bin/timeout 30s /bin/sh -c 'until /usr/bin/busctl --user status org.gnome.Mutter.ScreenCast >/dev/null 2>&1; do sleep 1; done'
+ExecStart="${BINARY}"
 Restart=on-failure
 RestartSec=5s
 
@@ -223,6 +234,8 @@ echo "=== PREREQUISITE CHECKS ==="
 linger="$(loginctl show-user "$TARGET_USER" -p Linger --value 2>/dev/null || true)"
 if [[ "$linger" == "yes" ]]; then
   pass "Linger enabled for user '${TARGET_USER}'"
+elif [[ "$NO_LINGER" -eq 1 ]]; then
+  echo "  [WARN] Linger is '${linger:-unknown}' for '${TARGET_USER}' (--no-linger specified; skipping auto-enable)."
 else
   if loginctl enable-linger "$TARGET_USER" >/dev/null 2>&1; then
     pass "Enabled Linger for user '${TARGET_USER}'"
@@ -237,10 +250,16 @@ else
   fail "/dev/uinput is not readable/writable (run scripts/linux-headless/setup-device-permissions.sh, then re-login)"
 fi
 
-if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then
-  pass "/dev/dri/renderD128 is readable/writable"
+readable_render_nodes=()
+for node in /dev/dri/renderD*; do
+  if [[ -e "$node" && -r "$node" && -w "$node" ]]; then
+    readable_render_nodes+=("$node")
+  fi
+done
+if [[ "${#readable_render_nodes[@]}" -gt 0 ]]; then
+  pass "DRM render node(s) readable/writable: ${readable_render_nodes[*]}"
 else
-  fail "/dev/dri/renderD128 is not readable/writable (run scripts/linux-headless/setup-device-permissions.sh, then re-login)"
+  fail "No readable/writable /dev/dri/renderD* device found (run scripts/linux-headless/setup-device-permissions.sh, then re-login)"
 fi
 
 if busctl --user status org.gnome.Mutter.ScreenCast >/dev/null 2>&1; then

@@ -34,6 +34,9 @@ extern "C" {
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+  #include "virtual_display.h"
+#endif
 
 using namespace std::literals;
 
@@ -446,6 +449,15 @@ namespace va {
         auto rgb_opt = egl::import_source(display.get(), descriptor.sd);
 
         if (!rgb_opt) {
+          BOOST_LOG(warning) << "EGL DMA-BUF import failed (fourcc=0x"sv << std::hex << descriptor.sd.fourcc
+                             << ", modifier=0x"sv << descriptor.sd.modifier << std::dec << ')';
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+          if (platf::mutter_vdisplay::request_shm_fallback()) {
+            BOOST_LOG(warning) << "Requesting seamless SHM fallback reinit for active Mutter PipeWire session"sv;
+            // Keep the previously converted surface (or blank dummy) intact for one tick while capture reinits.
+            return 0;
+          }
+#endif
           return -1;
         }
 

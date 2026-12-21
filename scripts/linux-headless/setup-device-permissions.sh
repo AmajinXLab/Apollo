@@ -3,6 +3,9 @@ set -euo pipefail
 
 # Configure scoped non-root permissions for /dev/uinput, /dev/uhid, and /dev/dri/renderD*.
 # Uses priority 60- so TAG+="uaccess" runs before /usr/lib/udev/rules.d/73-seat-late.rules.
+# Note: Adding the user to 'input' ensures access persists across lock-screen / non-active-seat
+# states, but carries the trade-off of broad read access to /dev/input/event*. If you only use
+# Apollo inside an unlocked active graphical seat, TAG+="uaccess" alone is sufficient.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RULE_SRC="${SCRIPT_DIR}/60-apollo-uinput.rules"
@@ -88,3 +91,4 @@ echo "=== USER GROUPS ==="
 id "$TARGET_USER"
 echo "Note: Newly added group memberships ('input', 'render') take effect in new login sessions/reboots."
 echo "      TAG+=\"uaccess\" grants immediate access inside the active graphical seat session."
+echo "      Security note: 'input' group enables access during lock-screen/inactive seat states but grants broad /dev/input/event* access."

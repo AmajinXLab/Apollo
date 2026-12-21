@@ -36,6 +36,8 @@ extern "C" {
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
+#elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
+  #include "platform/linux/virtual_display.h"
 #endif
 
 using namespace std::literals;
@@ -2589,7 +2591,14 @@ namespace video {
   }
 
   bool validate_encoder(encoder_t &encoder, bool expect_failure) {
-    const auto output_name {display_device::map_output_name(config::video.output_name)};
+    auto output_name {display_device::map_output_name(config::video.output_name)};
+#ifdef SUNSHINE_BUILD_MUTTER_PIPEWIRE
+    // Use probe-only Mutter PipeWire display so session startup does not open/close
+    // the live virtual/physical PipeWire stream multiple times (REV-020).
+    if (output_name.starts_with(platf::mutter_vdisplay::display_name_prefix)) {
+      output_name = "mutter-pw:probe";
+    }
+#endif
     std::shared_ptr<platf::display_t> disp;
 
     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';

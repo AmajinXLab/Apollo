@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -156,9 +157,13 @@ namespace platf {
     public:
       struct pw_buffer_lease_t {
         std::weak_ptr<pw_display_t> owner;
+        std::shared_ptr<std::atomic<int64_t>> active_leases;
         pw_buffer *buf = nullptr;
 
         ~pw_buffer_lease_t() {
+          if (active_leases) {
+            active_leases->fetch_sub(1, std::memory_order_relaxed);
+          }
           if (buf) {
             if (auto disp = owner.lock()) {
               disp->requeue_buffer(buf);
@@ -248,11 +253,15 @@ namespace platf {
         bool connected = false;
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          connected = init_stream_attempt(true, req_w, req_h, req_fps, is_physical_);
-          if (!connected) {
-            BOOST_LOG(warning) << "PipeWire DMA-BUF negotiation failed on node "sv << node_id_
-                               << "; falling back automatically to SHM capture"sv;
-            reset_stream_state();
+          if (mutter_vdisplay::is_shm_fallback_requested()) {
+            BOOST_LOG(warning) << "Mutter PipeWire session flagged for SHM fallback; initializing SHM capture directly"sv;
+          } else {
+            connected = init_stream_attempt(true, req_w, req_h, req_fps, is_physical_);
+            if (!connected) {
+              BOOST_LOG(warning) << "PipeWire DMA-BUF negotiation failed on node "sv << node_id_
+                                 << "; falling back automatically to SHM capture"sv;
+              reset_stream_state();
+            }
           }
         }
 #endif
@@ -289,16 +298,26 @@ namespace platf {
           }
         }
         if (geometry) {
-          offset_x = geometry->offset_x;
-          offset_y = geometry->offset_y;
-          env_width = geometry->env_width;
-          env_height = geometry->env_height;
+          // Align Mutter logical coordinates into capture pixel space so HiDPI fractional
+          // scaling and mixed-DPI multi-monitor setups map mouse/touch/pen accurately (REV-013).
+          const double scale_x = geometry->logical_width > 0
+            ? static_cast<double>(neg_w) / static_cast<double>(geometry->logical_width)
+            : (geometry->scale > 0.0 ? geometry->scale : 1.0);
+          const double scale_y = geometry->logical_height > 0
+            ? static_cast<double>(neg_h) / static_cast<double>(geometry->logical_height)
+            : (geometry->scale > 0.0 ? geometry->scale : 1.0);
+          offset_x = static_cast<int>(std::lround(geometry->offset_x * scale_x));
+          offset_y = static_cast<int>(std::lround(geometry->offset_y * scale_y));
+          env_width = std::max(neg_w, static_cast<int>(std::lround(geometry->env_width * scale_x)));
+          env_height = std::max(neg_h, static_cast<int>(std::lround(geometry->env_height * scale_y)));
           if (is_physical_) {
             BOOST_LOG(info) << "Mutter physical monitor "sv << active->connector << " placed at "sv << offset_x << ',' << offset_y
-                            << " in desktop "sv << env_width << 'x' << env_height;
+                            << " in desktop "sv << env_width << 'x' << env_height
+                            << " (scale="sv << geometry->scale << ')';
           } else {
             BOOST_LOG(info) << "Mutter virtual monitor placed at "sv << offset_x << ',' << offset_y
-                            << " in desktop "sv << env_width << 'x' << env_height;
+                            << " in desktop "sv << env_width << 'x' << env_height
+                            << " (scale="sv << geometry->scale << ')';
           }
         } else {
           offset_x = 0;
@@ -381,6 +400,11 @@ namespace platf {
             }
           }
 
+          if (is_dmabuf && mutter_vdisplay::is_shm_fallback_requested()) {
+            BOOST_LOG(warning) << "Triggering PipeWire reinit into SHM fallback after DMA-BUF import failure"sv;
+            return capture_e::reinit;
+          }
+
           if (!has_frame) {
             // Static VFR desktop: let Apollo check shutdown state cleanly.
             if (!push_captured_image_cb(nullptr, false)) {
@@ -427,7 +451,14 @@ namespace platf {
 
             auto lease = std::make_shared<pw_buffer_lease_t>();
             lease->owner = weak_from_this();
+            lease->active_leases = active_leases_;
             lease->buf = taken_buf;
+            if (active_leases_) {
+              const int64_t cur_leases = active_leases_->fetch_add(1, std::memory_order_relaxed) + 1;
+              int64_t prev_max = max_active_leases_.load(std::memory_order_relaxed);
+              while (cur_leases > prev_max && !max_active_leases_.compare_exchange_weak(prev_max, cur_leases, std::memory_order_relaxed)) {
+              }
+            }
 
             bool dup_ok = true;
             dimg->sd = {};
@@ -505,15 +536,23 @@ namespace platf {
             const uint64_t pw_rx = pw_frames_.exchange(0, std::memory_order_relaxed);
             const uint64_t pw_ov = pw_overwritten_.exchange(0, std::memory_order_relaxed);
             const uint64_t pw_drop = pw_dropped_.load(std::memory_order_relaxed);
+            const int64_t cur_leases = active_leases_ ? active_leases_->load(std::memory_order_relaxed) : 0;
+            const int64_t max_leases = max_active_leases_.exchange(cur_leases, std::memory_order_relaxed);
             BOOST_LOG(debug) << "PipeWire pacing ("sv << elapsed_s << "s, mode="sv << (is_dmabuf ? "dmabuf"sv : "shm"sv)
                              << "): pw_fps="sv << (pw_rx / elapsed_s)
                              << " pushed_fps="sv << (telem_pushed / elapsed_s)
                              << " overwritten="sv << pw_ov
                              << " dropped="sv << pw_drop
+                             << " leases="sv << cur_leases << '/' << max_leases
                              << " max_gap_ms="sv << telem_max_gap_ms;
             telem_start = now;
             telem_pushed = 0;
             telem_max_gap_ms = 0.0;
+          }
+
+          if (is_dmabuf && mutter_vdisplay::is_shm_fallback_requested()) {
+            BOOST_LOG(warning) << "Triggering PipeWire reinit into SHM fallback after DMA-BUF import failure"sv;
+            return capture_e::reinit;
           }
 
           if (!push_captured_image_cb(std::move(img_out), true)) {
@@ -862,7 +901,10 @@ namespace platf {
           {
             std::lock_guard<std::mutex> lock(self->mutex_);
             if (self->format_negotiated_ &&
-                (static_cast<uint32_t>(self->width) != negotiated_w || static_cast<uint32_t>(self->height) != negotiated_h)) {
+                (static_cast<uint32_t>(self->width) != negotiated_w ||
+                 static_cast<uint32_t>(self->height) != negotiated_h ||
+                 self->negotiated_modifier_ != negotiated_mod ||
+                 self->drm_fourcc_ != fourcc)) {
               self->reinit_requested_ = true;
               self->cv_.notify_all();
               return;
@@ -883,8 +925,8 @@ namespace platf {
           spa_pod_builder_push_object(&b, &obj_frame, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
           spa_pod_builder_prop(&b, SPA_PARAM_BUFFERS_buffers, 0);
           spa_pod_builder_push_choice(&b, &choice_frame, SPA_CHOICE_Range, 0);
+          spa_pod_builder_int(&b, 6);
           spa_pod_builder_int(&b, 4);
-          spa_pod_builder_int(&b, 3);
           spa_pod_builder_int(&b, 8);
           spa_pod_builder_pop(&b, &choice_frame);
           spa_pod_builder_prop(&b, SPA_PARAM_BUFFERS_blocks, 0);
@@ -904,8 +946,13 @@ namespace platf {
 
         if (attempt_dmabuf && !mod_prop) {
           std::lock_guard<std::mutex> lock(self->mutex_);
-          self->stream_error_ = true;
-          self->stream_error_msg_ = "PipeWire producer did not advertise SPA_FORMAT_VIDEO_modifier";
+          if (self->format_negotiated_ && self->use_dmabuf_) {
+            BOOST_LOG(warning) << "PipeWire renegotiated format without DMA-BUF modifier; requesting reinit"sv;
+            self->reinit_requested_ = true;
+          } else {
+            self->stream_error_ = true;
+            self->stream_error_msg_ = "PipeWire producer did not advertise SPA_FORMAT_VIDEO_modifier";
+          }
           self->cv_.notify_all();
           return;
         }
@@ -1216,7 +1263,9 @@ namespace platf {
       uint64_t dmabuf_staged_seq_ = 0;
       uint64_t dmabuf_img_seq_ = 0;
 
-      // Lightweight pacing counters (REV-017).
+      // Lightweight pacing counters (REV-017, REV-022).
+      std::shared_ptr<std::atomic<int64_t>> active_leases_ {std::make_shared<std::atomic<int64_t>>(0)};
+      std::atomic<int64_t> max_active_leases_ {0};
       std::atomic<uint64_t> pw_frames_ {0};
       std::atomic<uint64_t> pw_overwritten_ {0};
       std::atomic<uint64_t> pw_dropped_ {0};

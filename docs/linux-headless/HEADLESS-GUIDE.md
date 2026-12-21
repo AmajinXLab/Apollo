@@ -1,8 +1,9 @@
 # Linux Headless Setup Guide — AmajinXLab/Apollo
 
 Target: **Ubuntu 26.04 LTS (GNOME Wayland)** with **Mutter ScreenCast + PipeWire**
-virtual displays and **Intel VAAPI H.264** encoding. This guide walks through a
-clean install on another PC.
+virtual/physical displays (**DMA-BUF zero-copy** with automatic SHM fallback) and
+**Intel VAAPI H.264 / HEVC VBR** encoding. This guide walks through a clean
+install on another PC.
 
 > Fork scope: `feat/linux-headless` in `AmajinXLab/Apollo`. Upstream `docs/` is
 > intentionally left untouched; all Linux-headless documentation lives in
@@ -10,13 +11,21 @@ clean install on another PC.
 
 ## 1. How the Pieces Fit
 
-- **Virtual display:** GNOME Shell / Mutter `RecordVirtual` creates `Meta-*`
-  outputs automatically when a stream starts, and removes them on teardown.
-- **Capture:** PipeWire delivers SHM frames (`SPA_DATA_MemFd` / `MemPtr`) to
-  Apollo's `pipewire` backend; it is the default capture path on GNOME Wayland.
-- **Encode:** VAAPI (`h264_vaapi`) on `/dev/dri/renderD128` (Intel iHD driver).
-- **Input:** `inputtino` uses `/dev/uinput` as the non-root desktop user; the
-  pointer is mapped against the virtual monitor's logical position.
+- **Display:** GNOME Shell / Mutter `RecordMonitor` captures the primary
+  physical monitor for **Desktop** mode, and `RecordVirtual` creates `Meta-*`
+  virtual outputs for **Virtual Display** mode (or automatically when no
+  physical monitor is attached).
+- **Capture:** PipeWire negotiates **DMA-BUF zero-copy** (`SPA_DATA_DmaBuf` →
+  `va_vram_t`, prioritizing `Y_TILED` / `X_TILED` / `LINEAR`) by default on
+  VAAPI, with automatic runtime fallback to **SHM** (`SPA_DATA_MemFd` /
+  `MemPtr`) if DMA-BUF negotiation or EGL import fails (`ADR-008` extended).
+- **Encode:** VAAPI (`h264_vaapi` and `hevc_vaapi`, VBR with speed-optimized
+  quality level from `VAConfigAttribEncQualityRange`) on `/dev/dri/renderD*`
+  (`intel-media-va-driver-non-free` auto-detected on Intel GPUs when available
+  in apt repos).
+- **Input:** `inputtino` uses `/dev/uinput` as the non-root desktop user; mouse,
+  touch, and pen coordinates are aligned across physical/logical HiDPI scaling
+  and multi-monitor offsets.
 - **Audio:** PipeWire/PulseAudio `.monitor` capture from the default sink, or
   from Apollo's automatic `sink-sunshine-*` virtual null sinks when no host sink
   is available.
@@ -87,7 +96,7 @@ Verify as the desktop user (after re-login if needed):
 
 ```bash
 test -r /dev/uinput && test -w /dev/uinput && echo "uinput OK"
-test -r /dev/dri/renderD128 && test -w /dev/dri/renderD128 && echo "render OK"
+ls -l /dev/dri/renderD* && echo "check rw access above"
 ```
 
 > `/dev/uhid` is only needed for virtual gamepads; if a `Gamepad ds5 ...
@@ -109,14 +118,15 @@ Useful options:
 - `--prefix <dir>` — install prefix (default `/usr/local`).
 - `--binary <path>` / `--assets-dir <dir>` — override paths explicitly.
 - `--start` — restart the service after installing/enabling (applies updates).
+- `--no-linger` — skip automatic `loginctl enable-linger` (warn instead).
 - `--uninstall` — stop, disable, and remove `apollo-headless.service`.
 - `--dry-run` — preview without changing files or systemd state.
 
 The script writes `~/.config/systemd/user/apollo-headless.service`, enables it,
 and verifies:
 
-- `loginctl` `Linger=yes` for the user (enables it if needed),
-- non-root read/write access to `/dev/uinput` and `/dev/dri/renderD128`,
+- `loginctl` `Linger=yes` for the user (auto-enables unless `--no-linger` is passed),
+- non-root read/write access to `/dev/uinput` and at least one `/dev/dri/renderD*` node,
 - `org.gnome.Mutter.ScreenCast` on the user session bus,
 - active `pipewire.service` and `pipewire-pulse.service`,
 - the unit is enabled.
@@ -126,10 +136,10 @@ The generated unit:
 - is **wanted by and part of** `gnome-session.target`,
 - starts after `gnome-session.target`, `graphical-session.target`, and
   PipeWire user services,
-- waits up to 30 seconds for `org.gnome.Mutter.ScreenCast` before launching
-  Apollo,
-- runs `/usr/local/bin/sunshine` (or the configured binary) as the desktop
-  user with `Restart=on-failure`.
+- sets `NoNewPrivileges=yes`,
+- waits up to 30 seconds for `org.gnome.Mutter.ScreenCast` via `busctl --user status`
+  before launching Apollo,
+- runs the quoted `ExecStart` binary path as the desktop user with `Restart=on-failure`.
 
 Check service state:
 
@@ -148,18 +158,21 @@ https://<host-ip>:47990
 ```
 
 In the Web UI you can pair Moonlight/Artemis, manage applications, and change
-Audio/Video settings. For a truly monitor-less host, recommended settings in
+Audio/Video settings. Recommended settings in
 `~/.config/sunshine/sunshine.conf` (or the Web UI) are:
 
 ```ini
-headless_mode = enabled
+headless_mode = disabled
 capture = pipewire
 system_tray = disabled
+min_log_level = info
 ```
 
-- `headless_mode = enabled` makes any launched app request a Mutter virtual
-  display. Alternatively, launch the built-in **Virtual Display** application
-  from the client.
+- `headless_mode = disabled` keeps **Desktop** capturing the primary physical
+  monitor (`RecordMonitor`) while **Virtual Display** creates a separate
+  `Meta-*` monitor (`RecordVirtual`) and falls back automatically to virtual
+  when no physical monitor is connected. Set `headless_mode = enabled` only if
+  you want **Desktop** to force a virtual screen even while a monitor is plugged in.
 - `capture = pipewire` is the fork's Mutter/PipeWire backend (auto-detected on
   GNOME Wayland when omitted).
 - `audio_sink` may be left empty: Apollo uses the default sink `.monitor` when
@@ -172,7 +185,8 @@ system_tray = disabled
 
 1. Open `https://<host-ip>:47990` and create the admin account.
 2. Pair Moonlight/Artemis from the Web UI or with a PIN.
-3. Start **Virtual Display** (or **Desktop** with `headless_mode = enabled`).
+3. Start **Virtual Display** (virtual `Meta-*` monitor) or **Desktop** (physical
+   primary monitor, or automatic virtual fallback when unplugged).
 4. Confirm video, mouse/keyboard/scroll, and audio playback from the client.
 5. Stop the stream and confirm no `Meta-*` virtual monitor remains:
 
@@ -194,8 +208,8 @@ busctl --user call org.gnome.Mutter.DisplayConfig \
   auto-login disabled), Apollo is intentionally not started and `RecordVirtual`
   is unavailable. Use local login, automatic login, or rescue access such as
   `gnome-remote-desktop` on port `3389` to start a desktop session first.
-- Lock-screen behavior and physical-monitor-unplugged boot remain manual QA
-  items (see `QA-REPORT.md` / `T-011`).
+- Lock-screen behavior and physical-monitor-unplugged operation have been
+  verified (`T-011` / `QA-REPORT.md` — `DONE`).
 
 ## 9. Coexistence with Sunshine and `gnome-remote-desktop`
 
@@ -232,8 +246,11 @@ tail -n 80 ~/.config/sunshine/sunshine.log
 - **Assets or Web UI missing:** Run `sudo cmake --install build`; confirm
   `/usr/local/assets/web/index.html` and `/usr/local/assets/shaders/opengl/`
   exist (or match `--prefix`).
-- **No `h264_vaapi` encoder:** Check `ls -l /dev/dri/renderD128`, `getfacl`, and
-  `vainfo`; the log should report `Found H.264 encoder: h264_vaapi [vaapi]`.
+- **No `h264_vaapi` / `hevc_vaapi` VBR encoder:** Check `ls -l /dev/dri/renderD*`,
+  `getfacl`, and confirm `intel-media-va-driver-non-free` is installed on Intel
+  GPUs (`universe`/`multiverse` enabled); the log should report
+  `Using normal encoding mode`, `Using VAAPI speed-optimized quality level`,
+  `Found H.264 encoder: h264_vaapi [vaapi]`, and `Found HEVC encoder: hevc_vaapi [vaapi]`.
 - **No audio:** Check `pactl info` and `pactl list short sinks`; Apollo logs the
   selected sink and creates `sink-sunshine-*` null sinks automatically when
   needed.
