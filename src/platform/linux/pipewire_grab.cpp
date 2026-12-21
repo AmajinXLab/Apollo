@@ -204,11 +204,21 @@ namespace platf {
         spa_pod_builder_id(&b, SPA_VIDEO_FORMAT_BGRA);
         spa_pod_builder_pop(&b, &choice_frame);
 
+        const bool is_physical = active && active->kind == mutter_vdisplay::session_kind_e::physical_monitor;
+
         spa_rectangle target_rect {};
         target_rect.width = req_w;
         target_rect.height = req_h;
         spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_size, 0);
-        spa_pod_builder_rectangle(&b, target_rect.width, target_rect.height);
+        if (is_physical) {
+          spa_pod_builder_push_choice(&b, &choice_frame, SPA_CHOICE_Range, 0);
+          spa_pod_builder_rectangle(&b, target_rect.width, target_rect.height);
+          spa_pod_builder_rectangle(&b, 2, 2);
+          spa_pod_builder_rectangle(&b, mutter_pw_frame::max_dimension, mutter_pw_frame::max_dimension);
+          spa_pod_builder_pop(&b, &choice_frame);
+        } else {
+          spa_pod_builder_rectangle(&b, target_rect.width, target_rect.height);
+        }
 
         spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_framerate, 0);
         spa_pod_builder_fraction(&b, 0, 1);
@@ -264,30 +274,37 @@ namespace platf {
           return -1;
         }
 
-        // Resolve the virtual monitor (Meta-*) placement relative to all logical monitors. Mutter
-        // creates the output once the PipeWire stream negotiates; retry briefly until DisplayConfig
-        // reports it, otherwise fall back to a single-monitor desktop at the origin.
+        // Resolve monitor placement relative to all logical monitors.
         std::optional<mutter_vdisplay::display_geometry_t> geometry;
-        for (int attempt = 0; attempt < 20; ++attempt) {
-          geometry = mutter_vdisplay::query_virtual_display_geometry(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-          if (geometry) {
-            break;
+        if (is_physical) {
+          geometry = mutter_vdisplay::query_monitor_geometry(active->connector);
+        } else {
+          for (int attempt = 0; attempt < 20; ++attempt) {
+            geometry = mutter_vdisplay::query_virtual_display_geometry(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+            if (geometry) {
+              break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
           }
-          std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         if (geometry) {
           offset_x = geometry->offset_x;
           offset_y = geometry->offset_y;
           env_width = geometry->env_width;
           env_height = geometry->env_height;
-          BOOST_LOG(info) << "Mutter virtual monitor placed at "sv << offset_x << ',' << offset_y
-                          << " in desktop "sv << env_width << 'x' << env_height;
+          if (is_physical) {
+            BOOST_LOG(info) << "Mutter physical monitor "sv << active->connector << " placed at "sv << offset_x << ',' << offset_y
+                            << " in desktop "sv << env_width << 'x' << env_height;
+          } else {
+            BOOST_LOG(info) << "Mutter virtual monitor placed at "sv << offset_x << ',' << offset_y
+                            << " in desktop "sv << env_width << 'x' << env_height;
+          }
         } else {
           offset_x = 0;
           offset_y = 0;
           env_width = width;
           env_height = height;
-          BOOST_LOG(warning) << "Could not query Mutter virtual monitor geometry; assuming origin placement "sv
+          BOOST_LOG(warning) << "Could not query Mutter monitor geometry; assuming origin placement "sv
                              << width << 'x' << height;
         }
 
@@ -298,6 +315,7 @@ namespace platf {
 
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool * /*cursor*/) override {
         if (probe_only_) {
+          BOOST_LOG(error) << "No active Mutter virtual display session; enable headless_mode or start the Virtual Display app"sv;
           return capture_e::error;
         }
 

@@ -325,8 +325,9 @@ namespace video {
     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
 
     ~avcodec_encode_session_t() {
-      // Flush any remaining frames in the encoder
-      if (avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+      // Flushing an encoder that never received a frame crashes FFmpeg 7.1
+      // (hw_base_encode_send_frame dereferences a null pic_end on EOS).
+      if (frame_sent && avcodec_ctx && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
         packet_raw_avcodec pkt;
         while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
       }
@@ -345,6 +346,8 @@ namespace video {
       vps = std::move(other.vps);
 
       inject = other.inject;
+      frame_sent = other.frame_sent;
+      other.frame_sent = false;
 
       return *this;
     }
@@ -386,7 +389,9 @@ namespace video {
     cbs::nal_t vps;
 
     // inject sps/vps data into idr pictures
-    int inject;
+    int inject {};
+
+    bool frame_sent { false };
   };
 
   class nvenc_encode_session_t: public encode_session_t {
@@ -1428,6 +1433,7 @@ namespace video {
 
       return -1;
     }
+    session.frame_sent = true;
 
     while (ret >= 0) {
       auto packet = std::make_unique<packet_raw_avcodec>();
@@ -1960,7 +1966,16 @@ namespace video {
       // allocation which can be freed immediately after convert(), so we do this
       // in a separate scope.
       auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
+      if (!dummy_img) {
+        BOOST_LOG(error) << "Could not allocate dummy image"sv;
+        return;
+      }
+      if (disp->dummy_img(dummy_img.get())) {
+        BOOST_LOG(error) << "Could not prepare dummy image"sv;
+        return;
+      }
+      if (session->convert(*dummy_img)) {
+        BOOST_LOG(error) << "Could not convert dummy image"sv;
         return;
       }
     }

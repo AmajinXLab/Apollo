@@ -13,11 +13,18 @@
 namespace platf::mutter_vdisplay {
   inline constexpr std::string_view display_name_prefix = "mutter-pw:";
 
+  enum class session_kind_e {
+    virtual_display,
+    physical_monitor,
+  };
+
   struct session_info_t {
     uint32_t node_id = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t fps = 0;
+    session_kind_e kind = session_kind_e::virtual_display;
+    std::string connector;
     std::string display_name;
     std::string session_path;
     std::string stream_path;
@@ -28,6 +35,13 @@ namespace platf::mutter_vdisplay {
     int offset_y = 0;
     int env_width = 0;
     int env_height = 0;
+  };
+
+  struct physical_monitor_info_t {
+    std::string connector;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    display_geometry_t geometry;
   };
 
   /**
@@ -42,10 +56,27 @@ namespace platf::mutter_vdisplay {
   std::optional<session_info_t> create_virtual_display(uint32_t width, uint32_t height, uint32_t fps_hz);
 
   /**
+   * @brief Create a single active Mutter RecordMonitor session for a physical monitor (cursor-mode = 1, embedded).
+   * @return Session metadata containing the PipeWire node_id, or std::nullopt on failure/conflict.
+   */
+  std::optional<session_info_t> create_monitor_capture(const std::string &connector, uint32_t width, uint32_t height, uint32_t fps_hz);
+
+  /**
    * @brief Invoke pre-stop callback (disconnect PipeWire) then call Mutter Session.Stop().
    * @return true if an active session was torn down.
    */
   bool destroy_virtual_display();
+
+  /**
+   * @brief Query Mutter DisplayConfig for the primary physical monitor (excluding Meta-* virtual monitors).
+   * @return Connector name, current physical mode dimensions, and desktop geometry, or std::nullopt when no physical monitor is active.
+   */
+  std::optional<physical_monitor_info_t> query_primary_physical_monitor();
+
+  /**
+   * @brief Query Mutter DisplayConfig for a specific monitor connector's logical geometry.
+   */
+  std::optional<display_geometry_t> query_monitor_geometry(const std::string &connector);
 
   /**
    * @brief Query Mutter DisplayConfig for the active virtual monitor (Meta-*) geometry.

@@ -153,6 +153,19 @@ namespace va {
         VAEntrypointEncSlice,
         VAEntrypointEncPicture
       };
+      // Pass 1: prefer an entrypoint that supports bitrate-controlled RC (VBR/CBR).
+      // On Intel CoffeeLake (UHD 630) with intel-media-va-driver-non-free, H.264 EncSliceLP
+      // only supports CQP (unbounded IDR bursts), whereas EncSlice supports VBR/CBR.
+      for (auto ep_pref : ep_preferences) {
+        if (std::find(entrypoints.begin(), entrypoints.end(), ep_pref) != entrypoints.end()) {
+          VAConfigAttrib rc_attr = {VAConfigAttribRateControl};
+          if (vaGetConfigAttributes(va_display, profile, ep_pref, &rc_attr, 1) == VA_STATUS_SUCCESS &&
+              (rc_attr.value & (VA_RC_VBR | VA_RC_CBR))) {
+            return ep_pref;
+          }
+        }
+      }
+      // Pass 2: fall back to the first supported entrypoint (preserves CQP-only GPUs).
       for (auto ep_pref : ep_preferences) {
         if (std::find(entrypoints.begin(), entrypoints.end(), ep_pref) != entrypoints.end()) {
           return ep_pref;
@@ -237,6 +250,7 @@ namespace va {
         av_dict_set_int(options, "low_power", 1, 0);
       } else {
         BOOST_LOG(info) << "Using normal encoding mode"sv;
+        av_dict_set_int(options, "low_power", 0, 0);
       }
 
       VAConfigAttrib rc_attr = {VAConfigAttribRateControl};

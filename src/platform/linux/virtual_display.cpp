@@ -157,18 +157,36 @@ namespace platf::mutter_vdisplay {
       }
 
       std::optional<session_info_t> create(uint32_t width, uint32_t height, uint32_t fps_hz) {
+        return create_internal(session_kind_e::virtual_display, {}, width, height, fps_hz);
+      }
+
+      std::optional<session_info_t> create_monitor(const std::string &connector, uint32_t width, uint32_t height, uint32_t fps_hz) {
+        if (connector.empty()) {
+          BOOST_LOG(error) << "Rejecting Mutter RecordMonitor request with empty connector"sv;
+          return std::nullopt;
+        }
+        return create_internal(session_kind_e::physical_monitor, connector, width, height, fps_hz);
+      }
+
+      std::optional<session_info_t> create_internal(
+        session_kind_e kind,
+        const std::string &connector,
+        uint32_t width,
+        uint32_t height,
+        uint32_t fps_hz
+      ) {
         size_t layout_stride = 0;
         size_t layout_bytes = 0;
         if (fps_hz == 0 || fps_hz > 1000 || !mutter_pw_frame::compute_layout(width, height, layout_stride, layout_bytes)) {
-          BOOST_LOG(error) << "Rejecting invalid Mutter virtual display request "sv << width << 'x' << height
+          BOOST_LOG(error) << "Rejecting invalid Mutter ScreenCast request "sv << width << 'x' << height
                            << '@' << fps_hz << "Hz (max dimension "sv << mutter_pw_frame::max_dimension
                            << "px, max frame "sv << (mutter_pw_frame::max_frame_bytes >> 20) << "MiB)"sv;
           return std::nullopt;
         }
         std::lock_guard<std::mutex> lock(mutex_);
         if (active_) {
-          BOOST_LOG(warning) << "Mutter virtual display session already active (node_id="sv
-                             << info_.node_id << "); rejecting concurrent virtual display request"sv;
+          BOOST_LOG(warning) << "Mutter ScreenCast session already active (node_id="sv
+                             << info_.node_id << "); rejecting concurrent session request"sv;
           return std::nullopt;
         }
 
@@ -239,25 +257,41 @@ namespace platf::mutter_vdisplay {
         reply_msg = nullptr;
         sd_bus_error_free(&bus_error);
 
-        // 2. RecordVirtual({cursor-mode: u(1), is-platform: b(false)}) -> o stream_path
-        r = sd_bus_message_new_method_call(bus, &call_msg, kScreenCastService, session_path.c_str(), kSessionIface, "RecordVirtual");
-        if (r >= 0) {
-          r = sd_bus_message_open_container(call_msg, 'a', "{sv}");
-        }
-        if (r >= 0) {
-          r = append_dict_u32(call_msg, "cursor-mode", kCursorModeEmbedded);
-        }
-        if (r >= 0) {
-          r = append_dict_bool(call_msg, "is-platform", 0);
-        }
-        if (r >= 0) {
-          r = sd_bus_message_close_container(call_msg);
+        // 2. RecordVirtual({cursor-mode: u(1), is-platform: b(false)}) or RecordMonitor(connector, {cursor-mode: u(1)}) -> o stream_path
+        if (kind == session_kind_e::physical_monitor) {
+          r = sd_bus_message_new_method_call(bus, &call_msg, kScreenCastService, session_path.c_str(), kSessionIface, "RecordMonitor");
+          if (r >= 0) {
+            r = sd_bus_message_append(call_msg, "s", connector.c_str());
+          }
+          if (r >= 0) {
+            r = sd_bus_message_open_container(call_msg, 'a', "{sv}");
+          }
+          if (r >= 0) {
+            r = append_dict_u32(call_msg, "cursor-mode", kCursorModeEmbedded);
+          }
+          if (r >= 0) {
+            r = sd_bus_message_close_container(call_msg);
+          }
+        } else {
+          r = sd_bus_message_new_method_call(bus, &call_msg, kScreenCastService, session_path.c_str(), kSessionIface, "RecordVirtual");
+          if (r >= 0) {
+            r = sd_bus_message_open_container(call_msg, 'a', "{sv}");
+          }
+          if (r >= 0) {
+            r = append_dict_u32(call_msg, "cursor-mode", kCursorModeEmbedded);
+          }
+          if (r >= 0) {
+            r = append_dict_bool(call_msg, "is-platform", 0);
+          }
+          if (r >= 0) {
+            r = sd_bus_message_close_container(call_msg);
+          }
         }
         if (r >= 0) {
           r = sd_bus_call(bus, call_msg, 0, &bus_error, &reply_msg);
         }
         if (r < 0) {
-          BOOST_LOG(error) << "Mutter RecordVirtual failed: "sv
+          BOOST_LOG(error) << (kind == session_kind_e::physical_monitor ? "Mutter RecordMonitor failed: "sv : "Mutter RecordVirtual failed: "sv)
                            << (bus_error.message ? bus_error.message : std::strerror(-r));
           cleanup_failed();
           return std::nullopt;
@@ -360,14 +394,21 @@ namespace platf::mutter_vdisplay {
           .width = width,
           .height = height,
           .fps = fps_hz,
+          .kind = kind,
+          .connector = connector,
           .display_name = std::string(display_name_prefix) + std::to_string(wait_ctx.node_id),
           .session_path = std::move(session_path),
           .stream_path = std::move(stream_path),
         };
         active_ = true;
 
-        BOOST_LOG(info) << "Mutter virtual display created: "sv << info_.display_name
-                        << " (requested "sv << width << 'x' << height << '@' << fps_hz << "Hz)"sv;
+        if (kind == session_kind_e::physical_monitor) {
+          BOOST_LOG(info) << "Mutter physical monitor capture created: "sv << info_.display_name
+                          << " on "sv << info_.connector << " ("sv << width << 'x' << height << '@' << fps_hz << "Hz)"sv;
+        } else {
+          BOOST_LOG(info) << "Mutter virtual display created: "sv << info_.display_name
+                          << " (requested "sv << width << 'x' << height << '@' << fps_hz << "Hz)"sv;
+        }
         return info_;
       }
 
@@ -401,7 +442,12 @@ namespace platf::mutter_vdisplay {
           bus_ = nullptr;
         }
 
-        BOOST_LOG(info) << "Mutter virtual display destroyed: "sv << info_.display_name;
+        if (info_.kind == session_kind_e::physical_monitor) {
+          BOOST_LOG(info) << "Mutter physical monitor capture stopped: "sv << info_.display_name
+                          << " ("sv << info_.connector << ')';
+        } else {
+          BOOST_LOG(info) << "Mutter virtual display destroyed: "sv << info_.display_name;
+        }
         info_ = {};
         active_ = false;
         return true;
@@ -439,70 +485,85 @@ namespace platf::mutter_vdisplay {
     return coordinator().is_available();
   }
 
-  std::optional<display_geometry_t> query_virtual_display_geometry(uint32_t virtual_width, uint32_t virtual_height) {
-    if (virtual_width == 0 || virtual_height == 0) {
-      return std::nullopt;
-    }
-
-    sd_bus *bus = nullptr;
-    int r = sd_bus_open_user(&bus);
-    if (r < 0) {
-      BOOST_LOG(debug) << "Failed to open user D-Bus session for Mutter DisplayConfig: "sv << std::strerror(-r);
-      return std::nullopt;
-    }
-
-    sd_bus_error bus_error = SD_BUS_ERROR_NULL;
-    sd_bus_message *reply = nullptr;
-    r = sd_bus_call_method(
-      bus,
-      kDisplayConfigService,
-      kDisplayConfigPath,
-      kDisplayConfigIface,
-      "GetCurrentState",
-      &bus_error,
-      &reply,
-      ""
-    );
-    if (r < 0) {
-      BOOST_LOG(debug) << "Mutter DisplayConfig.GetCurrentState failed: "sv
-                       << (bus_error.message ? bus_error.message : std::strerror(-r));
-      sd_bus_error_free(&bus_error);
-      sd_bus_flush_close_unref(bus);
-      return std::nullopt;
-    }
-    sd_bus_error_free(&bus_error);
-
-    auto cleanup = [&]() {
-      sd_bus_message_unref(reply);
-      sd_bus_flush_close_unref(bus);
+  namespace {
+    enum class display_query_mode_e {
+      virtual_meta,
+      primary_physical,
+      named_connector,
     };
 
-    uint32_t serial = 0;
-    r = sd_bus_message_read(reply, "u", &serial);
-    if (r < 0) {
-      cleanup();
-      return std::nullopt;
-    }
+    struct display_query_result_t {
+      std::string connector;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      display_geometry_t geometry;
+    };
 
-    // Parse current mode dimensions (physical pixels) for every monitor connector.
-    std::unordered_map<std::string, std::pair<int, int>> current_modes;
-    r = sd_bus_message_enter_container(reply, 'a', "((ssss)a(siiddada{sv})a{sv})");
-    if (r < 0) {
-      cleanup();
-      return std::nullopt;
-    }
-
-    while ((r = sd_bus_message_enter_container(reply, 'r', "(ssss)a(siiddada{sv})a{sv}")) > 0) {
-      const char *connector = nullptr;
-      const char *vendor = nullptr;
-      const char *product = nullptr;
-      const char *serial_str = nullptr;
-      r = sd_bus_message_read(reply, "(ssss)", &connector, &vendor, &product, &serial_str);
+    std::optional<display_query_result_t> query_display_config(
+      display_query_mode_e mode,
+      const std::string &target_connector,
+      uint32_t virtual_width,
+      uint32_t virtual_height
+    ) {
+      sd_bus *bus = nullptr;
+      int r = sd_bus_open_user(&bus);
       if (r < 0) {
-        break;
+        BOOST_LOG(debug) << "Failed to open user D-Bus session for Mutter DisplayConfig: "sv << std::strerror(-r);
+        return std::nullopt;
       }
 
-      std::string connector_name = connector ? connector : "";
+      sd_bus_error bus_error = SD_BUS_ERROR_NULL;
+      sd_bus_message *reply = nullptr;
+      r = sd_bus_call_method(
+        bus,
+        kDisplayConfigService,
+        kDisplayConfigPath,
+        kDisplayConfigIface,
+        "GetCurrentState",
+        &bus_error,
+        &reply,
+        ""
+      );
+      if (r < 0) {
+        BOOST_LOG(debug) << "Mutter DisplayConfig.GetCurrentState failed: "sv
+                         << (bus_error.message ? bus_error.message : std::strerror(-r));
+        sd_bus_error_free(&bus_error);
+        sd_bus_flush_close_unref(bus);
+        return std::nullopt;
+      }
+      sd_bus_error_free(&bus_error);
+
+      auto cleanup = [&]() {
+        sd_bus_message_unref(reply);
+        sd_bus_flush_close_unref(bus);
+      };
+
+      uint32_t serial = 0;
+      r = sd_bus_message_read(reply, "u", &serial);
+      if (r < 0) {
+        cleanup();
+        return std::nullopt;
+      }
+
+      // Parse current mode dimensions (physical pixels) for every monitor connector.
+      std::unordered_map<std::string, std::pair<int, int>> current_modes;
+      r = sd_bus_message_enter_container(reply, 'a', "((ssss)a(siiddada{sv})a{sv})");
+      if (r < 0) {
+        cleanup();
+        return std::nullopt;
+      }
+
+      while ((r = sd_bus_message_enter_container(reply, 'r', "(ssss)a(siiddada{sv})a{sv}")) > 0) {
+        const char *connector = nullptr;
+        const char *vendor = nullptr;
+        const char *product = nullptr;
+        const char *serial_str = nullptr;
+        r = sd_bus_message_read(reply, "(ssss)", &connector, &vendor, &product, &serial_str);
+        if (r < 0) {
+          break;
+        }
+
+        std::string connector_name = connector ? connector : "";
       std::pair<int, int> fallback_mode {0, 0};
       std::pair<int, int> selected_mode {0, 0};
       bool has_current = false;
@@ -610,10 +671,14 @@ namespace platf::mutter_vdisplay {
     }
     BOOST_LOG(debug) << "DisplayConfig parsed "sv << current_modes.size() << " monitor mode(s)"sv;
 
-    // Parse logical monitor layout and locate the Meta-* virtual monitor.
-    bool found_virtual = false;
-    int virtual_x = 0;
-    int virtual_y = 0;
+    // Parse logical monitor layout and locate the target monitor.
+    bool found_target = false;
+    bool found_primary = false;
+    int target_x = 0;
+    int target_y = 0;
+    std::string matched_connector;
+    uint32_t matched_w = 0;
+    uint32_t matched_h = 0;
     int min_x = std::numeric_limits<int>::max();
     int min_y = std::numeric_limits<int>::max();
     int max_x = std::numeric_limits<int>::min();
@@ -637,8 +702,13 @@ namespace platf::mutter_vdisplay {
       }
 
       bool group_has_virtual = false;
+      std::string group_virtual_connector;
+      std::string group_physical_connector;
+      bool group_has_named = false;
       int group_width = 0;
       int group_height = 0;
+      int group_phys_w = 0;
+      int group_phys_h = 0;
 
       r = sd_bus_message_enter_container(reply, 'a', "(ssss)");
       if (r < 0) {
@@ -656,13 +726,23 @@ namespace platf::mutter_vdisplay {
         const std::string_view connector_view = connector ? connector : "";
         if (connector_view.starts_with(kVirtualConnectorPrefix)) {
           group_has_virtual = true;
+          if (group_virtual_connector.empty()) {
+            group_virtual_connector = std::string(connector_view);
+          }
+        } else if (!connector_view.empty() && group_physical_connector.empty()) {
+          group_physical_connector = std::string(connector_view);
+        }
+        if (!target_connector.empty() && connector_view == target_connector) {
+          group_has_named = true;
         }
         if (auto mode_it = current_modes.find(std::string(connector_view)); mode_it != current_modes.end()) {
           int mode_width = mode_it->second.first;
           int mode_height = mode_it->second.second;
-          if (transform == 1 || transform == 3) {
+          if ((transform & 1u) != 0u) {
             std::swap(mode_width, mode_height);
           }
+          group_phys_w = std::max(group_phys_w, mode_width);
+          group_phys_h = std::max(group_phys_h, mode_height);
           const double effective_scale = scale > 0.0 ? scale : 1.0;
           const int logical_width = static_cast<int>(std::lround(mode_width / effective_scale));
           const int logical_height = static_cast<int>(std::lround(mode_height / effective_scale));
@@ -684,12 +764,36 @@ namespace platf::mutter_vdisplay {
         break;
       }
 
-      if (group_has_virtual) {
-        found_virtual = true;
-        virtual_x = x;
-        virtual_y = y;
+      if (group_has_virtual && virtual_width > 0 && virtual_height > 0) {
         group_width = static_cast<int>(virtual_width);
         group_height = static_cast<int>(virtual_height);
+      }
+
+      if (mode == display_query_mode_e::virtual_meta && group_has_virtual) {
+        found_target = true;
+        target_x = x;
+        target_y = y;
+        matched_connector = group_virtual_connector;
+        matched_w = virtual_width;
+        matched_h = virtual_height;
+      } else if (mode == display_query_mode_e::named_connector && group_has_named) {
+        found_target = true;
+        target_x = x;
+        target_y = y;
+        matched_connector = target_connector;
+        matched_w = static_cast<uint32_t>(std::max(group_phys_w, group_width));
+        matched_h = static_cast<uint32_t>(std::max(group_phys_h, group_height));
+      } else if (mode == display_query_mode_e::primary_physical && !group_physical_connector.empty()) {
+        const bool is_primary = primary != 0;
+        if (!found_target || (is_primary && !found_primary)) {
+          found_target = true;
+          found_primary = is_primary;
+          target_x = x;
+          target_y = y;
+          matched_connector = group_physical_connector;
+          matched_w = static_cast<uint32_t>(std::max(group_phys_w, group_width));
+          matched_h = static_cast<uint32_t>(std::max(group_phys_h, group_height));
+        }
       }
 
       if (group_width > 0 && group_height > 0) {
@@ -706,28 +810,74 @@ namespace platf::mutter_vdisplay {
       return std::nullopt;
     }
     cleanup();
-    BOOST_LOG(debug) << "DisplayConfig logical layout found_virtual="sv << found_virtual
-                     << " virtual="sv << virtual_x << ',' << virtual_y
+    BOOST_LOG(debug) << "DisplayConfig logical layout found="sv << found_target
+                     << " connector="sv << matched_connector
+                     << " target="sv << target_x << ',' << target_y
                      << " extents="sv << min_x << ',' << min_y << '-' << max_x << ',' << max_y;
 
-    if (!found_virtual || min_x >= max_x || min_y >= max_y) {
+    if (!found_target || min_x >= max_x || min_y >= max_y) {
       return std::nullopt;
     }
 
     display_geometry_t geometry {
-      .offset_x = virtual_x - min_x,
-      .offset_y = virtual_y - min_y,
+      .offset_x = target_x - min_x,
+      .offset_y = target_y - min_y,
       .env_width = max_x - min_x,
       .env_height = max_y - min_y,
     };
-    BOOST_LOG(debug) << "Mutter virtual monitor geometry: offset="sv << geometry.offset_x << ',' << geometry.offset_y
-                     << " desktop="sv << geometry.env_width << 'x' << geometry.env_height
+    return display_query_result_t {
+      .connector = std::move(matched_connector),
+      .width = matched_w,
+      .height = matched_h,
+      .geometry = geometry,
+    };
+  }
+  }  // namespace
+
+  std::optional<physical_monitor_info_t> query_primary_physical_monitor() {
+    auto res = query_display_config(display_query_mode_e::primary_physical, {}, 0, 0);
+    if (!res || res->connector.empty() || res->width == 0 || res->height == 0) {
+      return std::nullopt;
+    }
+    return physical_monitor_info_t {
+      .connector = std::move(res->connector),
+      .width = res->width,
+      .height = res->height,
+      .geometry = res->geometry,
+    };
+  }
+
+  std::optional<display_geometry_t> query_monitor_geometry(const std::string &connector) {
+    if (connector.empty()) {
+      return std::nullopt;
+    }
+    auto res = query_display_config(display_query_mode_e::named_connector, connector, 0, 0);
+    if (!res) {
+      return std::nullopt;
+    }
+    return res->geometry;
+  }
+
+  std::optional<display_geometry_t> query_virtual_display_geometry(uint32_t virtual_width, uint32_t virtual_height) {
+    if (virtual_width == 0 || virtual_height == 0) {
+      return std::nullopt;
+    }
+    auto res = query_display_config(display_query_mode_e::virtual_meta, {}, virtual_width, virtual_height);
+    if (!res) {
+      return std::nullopt;
+    }
+    BOOST_LOG(debug) << "Mutter virtual monitor geometry: offset="sv << res->geometry.offset_x << ',' << res->geometry.offset_y
+                     << " desktop="sv << res->geometry.env_width << 'x' << res->geometry.env_height
                      << " (virtual "sv << virtual_width << 'x' << virtual_height << ')';
-    return geometry;
+    return res->geometry;
   }
 
   std::optional<session_info_t> create_virtual_display(uint32_t width, uint32_t height, uint32_t fps_hz) {
     return coordinator().create(width, height, fps_hz);
+  }
+
+  std::optional<session_info_t> create_monitor_capture(const std::string &connector, uint32_t width, uint32_t height, uint32_t fps_hz) {
+    return coordinator().create_monitor(connector, width, height, fps_hz);
   }
 
   bool destroy_virtual_display() {

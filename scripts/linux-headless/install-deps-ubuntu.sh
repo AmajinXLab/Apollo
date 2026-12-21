@@ -52,6 +52,13 @@ PACKAGES=(
   libsystemd-dev
 )
 
+# Install non-free Intel VAAPI driver on Intel GPUs (vendor 0x8086) so H.264/HEVC
+# EncSlice supports VBR/CBR bitrate control instead of CQP-only low-power mode.
+if grep -qis '^0x8086$' /sys/class/drm/renderD*/device/vendor 2>/dev/null; then
+  echo "Detected Intel GPU (0x8086): adding intel-media-va-driver-non-free"
+  PACKAGES+=(intel-media-va-driver-non-free)
+fi
+
 if ! command -v npm >/dev/null 2>&1; then
   echo "WARNING: 'npm' not found in PATH." >&2
   echo "         Apollo's Web UI target requires Node.js/npm (e.g., via nvm or 'sudo apt-get install npm')." >&2

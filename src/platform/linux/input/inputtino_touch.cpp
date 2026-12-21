@@ -2,6 +2,9 @@
  * @file src/platform/linux/input/inputtino_touch.cpp
  * @brief Definitions for inputtino touch input handling.
  */
+// standard includes
+#include <algorithm>
+
 // lib includes
 #include <boost/locale.hpp>
 #include <inputtino/input.hpp>
@@ -39,7 +42,13 @@ namespace platf::touch {
             } else if (adjusted_angle < -90) {
               adjusted_angle += 360;
             }
-            (*raw->touch).place_finger(touch.pointerId, touch.x, touch.y, touch.pressureOrDistance, adjusted_angle);
+            const float norm_x = touch_port.width > 0
+              ? std::clamp(touch.x + (static_cast<float>(touch_port.offset_x) / static_cast<float>(touch_port.width)), 0.0f, 1.0f)
+              : touch.x;
+            const float norm_y = touch_port.height > 0
+              ? std::clamp(touch.y + (static_cast<float>(touch_port.offset_y) / static_cast<float>(touch_port.height)), 0.0f, 1.0f)
+              : touch.y;
+            (*raw->touch).place_finger(touch.pointerId, norm_x, norm_y, touch.pressureOrDistance, adjusted_angle);
             break;
           }
         case LI_TOUCH_EVENT_CANCEL:
