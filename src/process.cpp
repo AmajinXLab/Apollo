@@ -354,7 +354,7 @@ namespace proc {
         || launch_session->virtual_display // Client requested virtual display
         || _app.virtual_display;           // App is configured to use virtual display
 
-      bool started_physical = false;
+      bool headless_fallback = false;
       if (!want_virtual) {
         if (auto primary_mon = platf::mutter_vdisplay::query_primary_physical_monitor()) {
           auto mcap = platf::mutter_vdisplay::create_monitor_capture(
@@ -366,32 +366,39 @@ namespace proc {
           if (mcap) {
             launch_session->virtual_display = false;
             this->virtual_display = false;
+            this->mutter_session_id = mcap->session_id;
             this->display_name = mcap->display_name;
             config::video.output_name = this->display_name;
-            started_physical = true;
             BOOST_LOG(info) << "Mutter Physical Monitor capture ready on "sv << primary_mon->connector
                             << " ("sv << mcap->display_name << ", "sv
                             << primary_mon->width << 'x' << primary_mon->height << '@' << target_fps_hz << "Hz)"sv;
           } else {
-            BOOST_LOG(warning) << "Failed to start Mutter physical monitor capture on "sv << primary_mon->connector
-                               << "; falling back to Mutter Virtual Display."sv;
+            launch_session->virtual_display = false;
+            this->virtual_display = false;
+            this->mutter_session_id = 0;
+            BOOST_LOG(error) << "Failed to start Mutter physical monitor capture on "sv << primary_mon->connector
+                             << "; not silently creating a virtual display during a normal Desktop session."sv;
           }
         } else {
+          headless_fallback = true;
           BOOST_LOG(info) << "No physical monitor detected via Mutter DisplayConfig; falling back to Mutter Virtual Display."sv;
         }
       }
 
-      if (want_virtual || !started_physical) {
+      if (want_virtual || headless_fallback) {
         auto vdisplay = platf::mutter_vdisplay::create_virtual_display(render_width, render_height, target_fps_hz);
         if (vdisplay) {
           launch_session->virtual_display = true;
           this->virtual_display = true;
+          this->mutter_session_id = vdisplay->session_id;
           this->display_name = vdisplay->display_name;
           config::video.output_name = this->display_name;
           BOOST_LOG(info) << "Mutter Virtual Display ready at "sv << vdisplay->display_name
                           << " ("sv << render_width << 'x' << render_height << '@' << target_fps_hz << "Hz)"sv;
         } else {
           launch_session->virtual_display = false;
+          this->virtual_display = false;
+          this->mutter_session_id = 0;
           BOOST_LOG(error) << "Failed to create Mutter virtual display; headless virtual display unavailable."sv;
         }
       }
@@ -833,14 +840,21 @@ namespace proc {
         display_device::revert_configuration();
       }
 #elif defined(SUNSHINE_BUILD_MUTTER_PIPEWIRE)
-    bool has_mutter_session = this->virtual_display || (_launch_session && _launch_session->virtual_display) || platf::mutter_vdisplay::active_session().has_value();
-    if (has_mutter_session) {
-      if (platf::mutter_vdisplay::destroy_virtual_display()) {
+    if (this->mutter_session_id != 0) {
+      if (platf::mutter_vdisplay::destroy_virtual_display(this->mutter_session_id)) {
+        BOOST_LOG(info) << "Mutter ScreenCast session stopped successfully"sv;
+      } else {
+        BOOST_LOG(warning) << "Mutter ScreenCast session stop returned false (may already be stopped)"sv;
+      }
+    } else if (this->virtual_display) {
+      if (platf::mutter_vdisplay::destroy_virtual_display(0)) {
         BOOST_LOG(info) << "Mutter ScreenCast session stopped successfully"sv;
       } else {
         BOOST_LOG(warning) << "Mutter ScreenCast session stop returned false (may already be stopped)"sv;
       }
     }
+    this->mutter_session_id = 0;
+    this->virtual_display = false;
     if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
       display_device::revert_configuration();
 #else

@@ -2000,6 +2000,14 @@ namespace video {
 
     std::chrono::steady_clock::time_point encode_frame_timestamp;
     bool missing_frame_timestamp_warning_logged = false;
+    auto telem_window_start = std::chrono::steady_clock::now();
+    uint64_t telem_encoded = 0;
+    uint64_t telem_early_drops = 0;
+    uint64_t telem_idr_reqs = 0;
+    double telem_convert_ms_sum = 0.0;
+    double telem_convert_ms_max = 0.0;
+    double telem_encode_ms_sum = 0.0;
+    double telem_encode_ms_max = 0.0;
 
     while (true) {
       // Break out of the encoding loop if any of the following are true:
@@ -2027,6 +2035,7 @@ namespace video {
       }
 
       if (requested_idr_frame) {
+        ++telem_idr_reqs;
         session->request_idr_frame();
       }
 
@@ -2049,13 +2058,18 @@ namespace video {
 
           // If new frame comes in way too fast, just drop
           if (time_diff < -frame_variation_threshold) {
+            ++telem_early_drops;
             continue;
           }
 
+          const auto convert_t0 = std::chrono::steady_clock::now();
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             break;
           }
+          const double convert_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_t0).count();
+          telem_convert_ms_sum += convert_ms;
+          telem_convert_ms_max = std::max(telem_convert_ms_max, convert_ms);
 
           if (time_diff < frame_variation_threshold) {
             *frame_timestamp = encode_frame_timestamp;
@@ -2069,9 +2083,35 @@ namespace video {
         }
       }
 
+      const auto encode_t0 = std::chrono::steady_clock::now();
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         break;
+      }
+      const double encode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count();
+      telem_encode_ms_sum += encode_ms;
+      telem_encode_ms_max = std::max(telem_encode_ms_max, encode_ms);
+      ++telem_encoded;
+
+      const auto telem_now = std::chrono::steady_clock::now();
+      const double telem_elapsed_s = std::chrono::duration<double>(telem_now - telem_window_start).count();
+      if (telem_elapsed_s >= 5.0) {
+        const double enc_fps = telem_encoded / telem_elapsed_s;
+        const double conv_avg = telem_encoded ? (telem_convert_ms_sum / telem_encoded) : 0.0;
+        const double enc_avg = telem_encoded ? (telem_encode_ms_sum / telem_encoded) : 0.0;
+        BOOST_LOG(debug) << "Encode pacing ("sv << telem_elapsed_s << "s): fps="sv << enc_fps
+                         << " early_ts_drops="sv << telem_early_drops
+                         << " idr_reqs="sv << telem_idr_reqs
+                         << " convert_ms(avg/max)="sv << conv_avg << '/' << telem_convert_ms_max
+                         << " encode_ms(avg/max)="sv << enc_avg << '/' << telem_encode_ms_max;
+        telem_window_start = telem_now;
+        telem_encoded = 0;
+        telem_early_drops = 0;
+        telem_idr_reqs = 0;
+        telem_convert_ms_sum = 0.0;
+        telem_convert_ms_max = 0.0;
+        telem_encode_ms_sum = 0.0;
+        telem_encode_ms_max = 0.0;
       }
 
       session->request_normal_frame();

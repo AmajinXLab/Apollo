@@ -19,6 +19,7 @@ namespace platf::mutter_vdisplay {
   };
 
   struct session_info_t {
+    uint64_t session_id = 0;
     uint32_t node_id = 0;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -63,9 +64,10 @@ namespace platf::mutter_vdisplay {
 
   /**
    * @brief Invoke pre-stop callback (disconnect PipeWire) then call Mutter Session.Stop().
+   * @param expected_session_id When non-zero, only destroy the session if its ID matches.
    * @return true if an active session was torn down.
    */
-  bool destroy_virtual_display();
+  bool destroy_virtual_display(uint64_t expected_session_id = 0);
 
   /**
    * @brief Query Mutter DisplayConfig for the primary physical monitor (excluding Meta-* virtual monitors).
@@ -91,6 +93,12 @@ namespace platf::mutter_vdisplay {
 
   /**
    * @brief Register a hook called immediately before Mutter Session.Stop() during teardown.
+   * @return Non-zero ownership token to pass to clear_pre_stop_callback().
    */
-  void set_pre_stop_callback(std::function<void()> cb);
+  uint64_t set_pre_stop_callback(std::function<void()> cb);
+
+  /**
+   * @brief Clear the pre-stop callback only if the provided token matches the current registration.
+   */
+  void clear_pre_stop_callback(uint64_t token);
 }  // namespace platf::mutter_vdisplay

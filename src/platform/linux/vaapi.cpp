@@ -253,6 +253,14 @@ namespace va {
         av_dict_set_int(options, "low_power", 0, 0);
       }
 
+      VAConfigAttrib quality_attr = {VAConfigAttribEncQualityRange};
+      if (vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &quality_attr, 1) == VA_STATUS_SUCCESS &&
+          quality_attr.value != VA_ATTRIB_NOT_SUPPORTED &&
+          quality_attr.value > 1) {
+        ctx->compression_level = static_cast<int>(quality_attr.value);
+        BOOST_LOG(info) << "Using VAAPI speed-optimized quality level: "sv << quality_attr.value;
+      }
+
       VAConfigAttrib rc_attr = {VAConfigAttribRateControl};
       auto status = vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &rc_attr, 1);
       if (status != VA_STATUS_SUCCESS) {

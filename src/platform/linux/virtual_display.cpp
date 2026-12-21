@@ -139,6 +139,7 @@ namespace platf::mutter_vdisplay {
         if (r < 0) {
           return false;
         }
+        sd_bus_set_method_call_timeout(bus, 2000000);
         sd_bus_error bus_error = SD_BUS_ERROR_NULL;
         int32_t version = 0;
         r = sd_bus_get_property_trivial(
@@ -390,6 +391,7 @@ namespace platf::mutter_vdisplay {
 
         bus_ = bus;
         info_ = session_info_t {
+          .session_id = next_session_id_++,
           .node_id = wait_ctx.node_id,
           .width = width,
           .height = height,
@@ -412,13 +414,15 @@ namespace platf::mutter_vdisplay {
         return info_;
       }
 
-      bool destroy() {
+      bool destroy(uint64_t expected_session_id = 0) {
         std::function<void()> pre_stop;
+        uint64_t target_session_id = 0;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (!active_) {
+          if (!active_ || (expected_session_id != 0 && info_.session_id != expected_session_id)) {
             return false;
           }
+          target_session_id = info_.session_id;
           pre_stop = pre_stop_cb_;
         }
 
@@ -428,15 +432,11 @@ namespace platf::mutter_vdisplay {
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!active_) {
+        if (!active_ || info_.session_id != target_session_id || (expected_session_id != 0 && info_.session_id != expected_session_id)) {
           return false;
         }
 
         call_session_stop(bus_, info_.session_path);
-        if (slot_) {
-          sd_bus_slot_unref(slot_);
-          slot_ = nullptr;
-        }
         if (bus_) {
           sd_bus_flush_close_unref(bus_);
           bus_ = nullptr;
@@ -461,17 +461,38 @@ namespace platf::mutter_vdisplay {
         return info_;
       }
 
-      void set_pre_stop_callback(std::function<void()> cb) {
+      uint64_t set_pre_stop_callback(std::function<void()> cb) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!cb) {
+          pre_stop_cb_ = nullptr;
+          pre_stop_token_ = 0;
+          return 0;
+        }
+        const uint64_t token = next_cb_token_++;
         pre_stop_cb_ = std::move(cb);
+        pre_stop_token_ = token;
+        return token;
+      }
+
+      void clear_pre_stop_callback(uint64_t token) {
+        if (token == 0) {
+          return;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pre_stop_token_ == token) {
+          pre_stop_cb_ = nullptr;
+          pre_stop_token_ = 0;
+        }
       }
 
     private:
       mutable std::mutex mutex_;
       sd_bus *bus_ = nullptr;
-      sd_bus_slot *slot_ = nullptr;
       session_info_t info_;
       bool active_ = false;
+      uint64_t next_session_id_ = 1;
+      uint64_t next_cb_token_ = 1;
+      uint64_t pre_stop_token_ = 0;
       std::function<void()> pre_stop_cb_;
     };
 
@@ -565,7 +586,10 @@ namespace platf::mutter_vdisplay {
 
         std::string connector_name = connector ? connector : "";
       std::pair<int, int> fallback_mode {0, 0};
+      std::pair<int, int> preferred_mode {0, 0};
       std::pair<int, int> selected_mode {0, 0};
+      bool has_first_fallback = false;
+      bool has_preferred = false;
       bool has_current = false;
 
       r = sd_bus_message_enter_container(reply, 'a', "(siiddada{sv})");
@@ -596,6 +620,7 @@ namespace platf::mutter_vdisplay {
         }
 
         bool is_current = false;
+        bool is_preferred = false;
         r = sd_bus_message_enter_container(reply, 'a', "{sv}");
         if (r < 0) {
           break;
@@ -606,7 +631,8 @@ namespace platf::mutter_vdisplay {
           if (r < 0) {
             break;
           }
-          if (key && std::string_view(key) == "is-current") {
+          if (key && (std::string_view(key) == "is-current" || std::string_view(key) == "is-preferred")) {
+            const bool is_cur_key = std::string_view(key) == "is-current";
             int value = 0;
             r = sd_bus_message_enter_container(reply, 'v', "b");
             if (r < 0) {
@@ -620,7 +646,11 @@ namespace platf::mutter_vdisplay {
               r = -EINVAL;
               break;
             }
-            is_current = value != 0;
+            if (is_cur_key) {
+              is_current = value != 0;
+            } else {
+              is_preferred = value != 0;
+            }
           } else if (sd_bus_message_skip(reply, "v") < 0) {
             r = -EINVAL;
             break;
@@ -641,7 +671,14 @@ namespace platf::mutter_vdisplay {
         }
 
         if (mode_w > 0 && mode_h > 0) {
-          fallback_mode = {mode_w, mode_h};
+          if (!has_first_fallback) {
+            fallback_mode = {mode_w, mode_h};
+            has_first_fallback = true;
+          }
+          if (is_preferred && !has_preferred) {
+            preferred_mode = {mode_w, mode_h};
+            has_preferred = true;
+          }
           if (is_current) {
             selected_mode = {mode_w, mode_h};
             has_current = true;
@@ -658,7 +695,7 @@ namespace platf::mutter_vdisplay {
         break;
       }
 
-      const auto chosen = has_current ? selected_mode : fallback_mode;
+      const auto chosen = has_current ? selected_mode : (has_preferred ? preferred_mode : fallback_mode);
       if (chosen.first > 0 && chosen.second > 0) {
         current_modes[connector_name] = chosen;
       }
@@ -880,15 +917,19 @@ namespace platf::mutter_vdisplay {
     return coordinator().create_monitor(connector, width, height, fps_hz);
   }
 
-  bool destroy_virtual_display() {
-    return coordinator().destroy();
+  bool destroy_virtual_display(uint64_t expected_session_id) {
+    return coordinator().destroy(expected_session_id);
   }
 
   std::optional<session_info_t> active_session() {
     return coordinator().active();
   }
 
-  void set_pre_stop_callback(std::function<void()> cb) {
-    coordinator().set_pre_stop_callback(std::move(cb));
+  uint64_t set_pre_stop_callback(std::function<void()> cb) {
+    return coordinator().set_pre_stop_callback(std::move(cb));
+  }
+
+  void clear_pre_stop_callback(uint64_t token) {
+    coordinator().clear_pre_stop_callback(token);
   }
 }  // namespace platf::mutter_vdisplay

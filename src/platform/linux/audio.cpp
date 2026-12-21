@@ -3,7 +3,12 @@
  * @brief Definitions for audio control on Linux.
  */
 // standard includes
+#include <atomic>
 #include <bitset>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <thread>
 
@@ -460,50 +465,96 @@ namespace platf {
       }
 
       bool is_sink_available(const std::string &sink) override {
-        if (sink.empty()) {
+        if (sink.empty() || !ctx || pa_context_get_state(ctx.get()) != PA_CONTEXT_READY) {
           return false;
         }
 
         struct sink_check_t {
-          const std::string *target;
-          bool found;
-          bool finished;
-          safe::alarm_raw_t<int> *alarm;
+          std::string target;
+          bool found = false;
+          bool finished = false;
+          int result = -1;
+          std::atomic<bool> holder_released {false};
+          std::mutex mu;
+          std::condition_variable cv;
         };
 
-        auto alarm = safe::make_alarm<int>();
-        sink_check_t state {&sink, false, false, alarm.get()};
+        auto state = std::make_shared<sink_check_t>();
+        state->target = sink;
+        auto *holder = new std::shared_ptr<sink_check_t>(state);
 
-        auto callback = +[](pa_context *ctx, const pa_sink_info *info, int eol, void *userdata) {
-          auto &check = *static_cast<sink_check_t *>(userdata);
-          if (check.finished) {
+        auto callback = +[](pa_context *cb_ctx, const pa_sink_info *info, int eol, void *userdata) {
+          auto check = *static_cast<std::shared_ptr<sink_check_t> *>(userdata);
+          std::lock_guard<std::mutex> lock(check->mu);
+          if (check->finished) {
             return;
           }
           if (eol < 0) {
-            BOOST_LOG(debug) << "Couldn't query PulseAudio sinks while checking ["sv << *check.target
-                             << "]: "sv << pa_strerror(pa_context_errno(ctx));
-            check.finished = true;
-            check.alarm->ring(-1);
+            BOOST_LOG(debug) << "Couldn't query PulseAudio sinks while checking ["sv << check->target
+                             << "]: "sv << pa_strerror(pa_context_errno(cb_ctx));
+            check->finished = true;
+            check->result = -1;
+            check->cv.notify_all();
             return;
           }
           if (eol > 0) {
-            check.finished = true;
-            check.alarm->ring(check.found ? 0 : 1);
+            check->finished = true;
+            check->result = check->found ? 0 : 1;
+            check->cv.notify_all();
             return;
           }
-          if (info && info->name && check.target && *check.target == info->name) {
-            check.found = true;
+          if (info && info->name && check->target == info->name) {
+            check->found = true;
           }
         };
 
-        op_t op {pa_context_get_sink_info_list(ctx.get(), callback, &state)};
+        auto state_cb = +[](pa_operation *cb_op, void *userdata) {
+          auto *sp = static_cast<std::shared_ptr<sink_check_t> *>(userdata);
+          auto check = *sp;
+          const auto op_state = pa_operation_get_state(cb_op);
+          if (op_state != PA_OPERATION_RUNNING) {
+            {
+              std::lock_guard<std::mutex> lock(check->mu);
+              if (!check->finished) {
+                check->finished = true;
+                check->result = -1;
+                check->cv.notify_all();
+              }
+            }
+            if (!check->holder_released.exchange(true)) {
+              delete sp;
+            }
+          }
+        };
+
+        op_t op {pa_context_get_sink_info_list(ctx.get(), callback, holder)};
         if (!op) {
           BOOST_LOG(error) << "Couldn't create sink availability operation: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          if (!state->holder_released.exchange(true)) {
+            delete holder;
+          }
           return false;
         }
+        pa_operation_set_state_callback(op.get(), state_cb, holder);
+        if (pa_operation_get_state(op.get()) != PA_OPERATION_RUNNING) {
+          std::lock_guard<std::mutex> lock(state->mu);
+          if (!state->finished) {
+            state->finished = true;
+            state->result = -1;
+          }
+          if (!state->holder_released.exchange(true)) {
+            delete holder;
+          }
+        }
 
-        alarm->wait();
-        return alarm->status() && *alarm->status() == 0;
+        std::unique_lock<std::mutex> lock(state->mu);
+        if (!state->cv.wait_for(lock, std::chrono::seconds(3), [&]() { return state->finished; })) {
+          lock.unlock();
+          BOOST_LOG(warning) << "Timed out waiting for PulseAudio sink availability check for ["sv << sink << ']';
+          pa_operation_cancel(op.get());
+          return false;
+        }
+        return state->result == 0;
       }
 
       int set_sink(const std::string &sink) override {
